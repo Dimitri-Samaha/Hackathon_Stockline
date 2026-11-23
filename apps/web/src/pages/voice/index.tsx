@@ -9,10 +9,11 @@
  */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useUrlState } from "@/lib/url-state";
-import { MicOff, Mic, RotateCcw, Send, VolumeX } from "lucide-react";
+import { ArrowLeft, MicOff, Mic, PhoneOutgoing, RotateCcw, Send, VolumeX } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { Button, Dot, IconButton, Input, Kbd, Page, PageHeader, Spinner, Tabs } from "@/ui";
+import { Button, Dot, IconButton, Input, Kbd, Page, PageHeader, SECTION_LABEL, Spinner, Tabs } from "@/ui";
 import { useVoiceSession, type Activity, type Conn } from "@/features/assistant/useVoiceSession";
+import { CallBriefCard, callContact, callWho, isOpen, useCallBrief, useCallQueue } from "@/features/regulateur/calls";
 import { CommandMode } from "./command";
 import { LiveActivity } from "./live-activity";
 import { MetricsBar } from "./metrics";
@@ -46,6 +47,12 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
   vRef.current = v;
   const [text, setText] = useState("");
   const spaceDown = useRef(false);
+  // /voice?call=call_0003 → outbound call of the Cellule rupture: the brief the agent speaks from is shown beside the timeline.
+  const [callId] = useState(() => new URLSearchParams(location.search).get("call"));
+  const brief = useCallBrief(callId);
+  const queue = useCallQueue();
+  const nextCall = callId ? (queue.data ?? []).find((c) => isOpen(c.status) && c.id !== callId) : undefined;
+  const callOver = !!brief.data && !isOpen(brief.data.status);
 
   // Space = push-to-talk (outside text fields), Esc = stop playback.
   useEffect(() => {
@@ -104,7 +111,18 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
               </div>
             ) : null}
             {v.activity === "speaking" ? <Button size="sm" variant="ghost" icon={VolumeX} kbd="Échap" onClick={v.stopPlayback}>Couper</Button> : null}
-            <Button size="sm" icon={RotateCcw} onClick={v.reset} disabled={!ready}>Nouvelle session</Button>
+            {callId ? (
+              <>
+                {/* Full page loads on purpose: the voice session reads the call id once, when it connects. */}
+                <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => location.assign("/shortages")}>Cellule rupture</Button>
+                {callOver && nextCall ? (
+                  <Button size="sm" variant="primary" icon={PhoneOutgoing} onClick={() => location.assign(`/voice?call=${nextCall.id}`)}>
+                    Appel suivant : {callContact(nextCall) ?? callWho(nextCall)}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            <Button size="sm" icon={RotateCcw} onClick={v.reset} disabled={!ready}>{callId ? "Rejouer l'appel" : "Nouvelle session"}</Button>
           </>
         }
       />
@@ -150,8 +168,20 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
             </form>
           </div>
         </section>
-        <aside className="w-[280px] shrink-0 border-l border-border bg-card xl:w-[320px] 2xl:w-[380px]">
-          <LiveActivity />
+        <aside className={cn("flex shrink-0 flex-col border-l border-border bg-card", callId ? "w-[320px] xl:w-[380px] 2xl:w-[420px]" : "w-[280px] xl:w-[320px] 2xl:w-[380px]")}>
+          {callId ? (
+            <div className="flex max-h-[58%] shrink-0 flex-col border-b border-border">
+              <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4">
+                <span className={SECTION_LABEL}>Fiche d'appel</span>
+                <span className="ml-auto truncate text-[11.5px] text-muted-foreground">{brief.data ? callWho(brief.data) : callId}</span>
+              </div>
+              <div className="min-h-0 overflow-y-auto px-4 py-3">
+                {brief.data ? <CallBriefCard call={brief.data} />
+                  : <p className="text-[12.5px] text-muted-foreground">{brief.isError ? "Appel introuvable : la file a été recalculée. Repartez de la Cellule rupture." : "Chargement de la fiche…"}</p>}
+              </div>
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1"><LiveActivity /></div>
         </aside>
       </div>
     </Page>

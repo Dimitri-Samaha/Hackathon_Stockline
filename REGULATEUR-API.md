@@ -261,7 +261,8 @@ passe à `done`, et le plan est recalculé pour les autres clients.
 ```
 
 `asks.maxPrice` = 110 % du prix habituel. Au-delà, l'agent ne doit pas accepter : il envoie quand même
-`supplier-answer` avec le prix annoncé, le backend crée un brouillon à valider et passe l'appel à `escalated`.
+`supplier-answer` avec le prix annoncé et le backend crée un brouillon à valider (`outcome.needsValidation` = l'identifiant du
+brouillon). L'appel passe à `escalated` si rien d'autre n'a été confirmé, à `done` si le fournisseur a confirmé le reste.
 
 ## Pour B : le déroulé d'un appel
 

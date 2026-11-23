@@ -26,6 +26,7 @@ import PricesPage from "@/pages/prices";
 import GroupsPage from "@/pages/groups";
 import ContextPage from "@/pages/context";
 import ForecastPage from "@/pages/forecast";
+import ShortagesPage from "@/pages/shortages";
 
 export const router = createBrowserRouter([
   {
@@ -40,6 +41,7 @@ export const router = createBrowserRouter([
       { path: "products", element: <ProductsPage /> },
       { path: "products/:id", element: <ProductDetailPage /> },
       { path: "stock", element: <StockPage /> },
+      { path: "shortages", element: <ShortagesPage /> },
       { path: "forecast", element: <ForecastPage /> },
       { path: "purchase-orders", element: <PurchaseOrdersPage /> },
       { path: "purchase-orders/:id", element: <PurchaseOrderDetailPage /> },

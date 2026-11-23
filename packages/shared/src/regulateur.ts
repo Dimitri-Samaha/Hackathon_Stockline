@@ -72,6 +72,8 @@ export interface CallBrief {
   };
   outcome?: Record<string, unknown> & { summary?: string };
   note?: string;
+  /** Asked on the way out of a call that is already settled (a discount, a callback): kept for the team. */
+  followUp?: string;
   createdAt: string;
   updatedAt: string;
 }

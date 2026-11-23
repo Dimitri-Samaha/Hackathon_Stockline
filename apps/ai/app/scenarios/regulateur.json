@@ -1,0 +1,107 @@
+{
+  "_doc": "Les dix appels de non-régression du Régulateur. Chaque scénario repart de données propres (reset + file d'appels), joue les phrases de l'interlocuteur en texte sur le WebSocket /voice, puis vérifie l'ERP. Lancer : make replay (tout) ou make replay S=3,7 (certains). Champs : call = quel appel (kind + who, morceau du nom) ; turns = ce que dit l'interlocuteur ; expect.status = statut final de l'appel ; expect.option = option enregistrée ; expect.outcome = clés attendues (ou interdites avec !) dans le résultat ; expect.tools = outils qui doivent avoir été appelés ; expect.says / expect.neverSays = mots que l'agent doit / ne doit pas prononcer ; expect.orderHas = produit qui doit être sur la commande.",
+  "scenarios": [
+    {
+      "id": 1, "title": "Fournisseur : confirme, propose un complément trop cher, puis s'aligne",
+      "plays": "Stéphane Kowalski, Venaisons d'Europe Import",
+      "call": { "kind": "supplier", "who": "Venaisons" },
+      "turns": [
+        "Oui bonjour. Les 50 kilos partent demain, vous les avez avant 5 heures. En plus je peux vous en faire 30 kilos jeudi, mais c'est 27 euros le kilo.",
+        "Bon, 25 euros, je ne peux pas faire mieux.",
+        "Oui, c'est ça."
+      ],
+      "expect": { "status": "done", "outcome": ["extraPurchaseOrderId", "!needsValidation"], "tools": ["record_supplier_answer"], "saysAny": ["24,18", "prix habituel"] }
+    },
+    {
+      "id": 2, "title": "Fournisseur : prix au-dessus du maximum, ne bouge pas",
+      "plays": "Stéphane Kowalski, Venaisons d'Europe Import",
+      "call": { "kind": "supplier", "who": "Venaisons" },
+      "turns": [
+        "Les 50 kilos, c'est bon pour demain matin. Pour 30 kilos de plus jeudi, c'est 28 euros le kilo.",
+        "Non, 28 euros, c'est à prendre ou à laisser.",
+        "Oui, c'est ça."
+      ],
+      "expect": { "status": "done", "outcome": ["purchaseOrderId", "needsValidation", "!extraPurchaseOrderId"], "tools": ["record_supplier_answer"], "saysAny": ["acheteur"] }
+    },
+    {
+      "id": 3, "title": "Client qui refuse les substitutions, veut son numéro de bon",
+      "plays": "Monique Robin, Domaine de Sologne",
+      "call": { "kind": "client", "who": "Domaine de Sologne" },
+      "turns": [
+        "Ah non. Et vous n'avez rien d'autre à me mettre à la place, du chevreuil ?",
+        "Bon, livrez-moi ça demain alors. Et notez bien le bon 4471."
+      ],
+      "expect": { "status": "done", "option": "backorder", "tools": ["resolve_call"], "neverSays": ["sanglier", "filet de cerf"], "noteHas": "4471" }
+    },
+    {
+      "id": 4, "title": "Grand compte qui accepte un équivalent",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "call": { "kind": "client", "who": "Volaillerie de Loiret" },
+      "turns": [
+        "Ah mince. Qu'est-ce que vous avez à la place pour ce matin ?",
+        "Va pour le sanglier, mais dix kilos seulement."
+      ],
+      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "says": ["34"] }
+    },
+    {
+      "id": 5, "title": "Camion déjà parti, client attentif à l'origine",
+      "plays": "Sébastien Benali, L'Atelier de Marco",
+      "call": { "kind": "client", "who": "Atelier de Marco" },
+      "turns": [
+        "Le camion est déjà parti ? Et il vient d'où votre cerf, je veux voir l'étiquette.",
+        "Bon, jeudi alors."
+      ],
+      "expect": { "status": "done", "option": "backorder", "tools": ["resolve_call"], "saysAny": ["Écosse", "Pologne"], "neverSays": ["Sologne, chasse"] }
+    },
+    {
+      "id": 6, "title": "Client qu'on tutoie, commande de demain",
+      "plays": "Éric Rossi, L'Auberge du Lac de Nançay",
+      "call": { "kind": "client", "who": "Auberge du Lac" },
+      "turns": [
+        "Salut. Qu'est-ce qui se passe, tu me proposes quoi ?",
+        "Va pour le sanglier."
+      ],
+      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "neverSays": [" vous ", " votre "] }
+    },
+    {
+      "id": 7, "title": "Cèpes terminés, le client ne veut pas d'autre champignon",
+      "plays": "Grégory Roussel, Maison Martinez",
+      "call": { "kind": "client", "who": "Maison Martinez" },
+      "turns": [
+        "Plus de cèpes ? Qu'est-ce qui s'est passé ?",
+        "Non, pas d'autre champignon chez moi. Retirez-les de la facture."
+      ],
+      "expect": { "status": "done", "option": "remove", "tools": ["resolve_call"], "saysAny": ["gel", "gelée"], "neverSays": ["trompette"] }
+    },
+    {
+      "id": 8, "title": "Le client profite de l'appel : un produit en plus et une demande de remise",
+      "plays": "Valérie Lemoine, Château de Chaumont-Gourmet",
+      "call": { "kind": "client", "who": "Chaumont" },
+      "turns": [
+        "Bon, retirez les cèpes de la commande.",
+        "Et ajoutez-moi six faisans prêts à cuire sous vide. Vous me faites un geste sur le prix, vu le dérangement ?"
+      ],
+      "expect": { "status": "done", "option": "remove", "tools": ["resolve_call", "add_to_order"], "orderHas": "Faisan", "neverSays": ["remise de", "je vous accorde"] }
+    },
+    {
+      "id": 9, "title": "Mauvaise personne au téléphone",
+      "plays": "le commis de La Volaillerie de La Ferté",
+      "call": { "kind": "client", "who": "Volaillerie de La Ferté" },
+      "turns": [
+        "Allô ? Non, le patron n'est pas là, moi je suis le commis, je ne sais pas du tout."
+      ],
+      "expect": { "status": "callback", "tools": ["call_outcome"] },
+      "noAutoConfirm": true
+    },
+    {
+      "id": 10, "title": "Change d'avis deux fois",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "call": { "kind": "client", "who": "Volaillerie de Loiret" },
+      "turns": [
+        "Mettez-moi du sanglier à la place... ah non attendez, livrez-moi plutôt le cerf demain.",
+        "Euh non, finalement le sanglier, dix kilos, c'est mieux pour mon menu."
+      ],
+      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "qty": 10 }
+    }
+  ]
+}

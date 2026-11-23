@@ -41,6 +41,9 @@ smoke-prevision: ## La prévision end-to-end check against the running ERP (RESE
 demo: ## reset the data, then build the call queue (run before each demo)
 	@$(MAKE) -s reset && $(MAKE) -s plan
 
+replay: ## Le Régulateur: replay the 10 test calls in text and check the ERP (RESETS the data). One or more: make replay S="3 7"
+	@if $(COMPOSE) ps --status running ai 2>/dev/null | grep -q ai; then $(COMPOSE) exec -T ai python -m app.replay $(S); else cd apps/ai && uv run python -m app.replay $(S); fi
+
 smoke: ## Le Régulateur end-to-end check against the running ERP (RESETS the data before and after)
 	@python3 apps/backend/tests/regulateur_smoke.py http://localhost:$(API_PORT)
 
@@ -76,4 +79,4 @@ test: ## AI service tests (offline: adapters, tools, mock); needs uv
 check: ## frontend typecheck + design guards (needs Node + pnpm)
 	pnpm --filter @kit/web typecheck && ./scripts/check-no-native-controls.sh
 
-.PHONY: help setup up down restart logs ps reset rebuild clean offline local dev chat types test check
+.PHONY: help setup up down restart logs ps reset rebuild clean offline local dev chat types test check replay

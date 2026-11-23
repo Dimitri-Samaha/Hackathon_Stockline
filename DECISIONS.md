@@ -32,6 +32,10 @@ _À compléter au fil de l'eau : quoi, pourquoi, ce qu'on a essayé et abandonn�
 - Chiffres convertis en toutes lettres par du code avant la synthèse vocale (« dix-neuf kilos et demi »), pas par le modèle.
 - Deux outils composites pour les demandes à côté (« t'as du faisan ? », « rajoute-m'en six ») : recherche + stock + prix
   client (+ ajout) en un appel. Essayé d'abord avec les outils généraux du kit : 5 appels d'outils, 12 s, et un échec.
+- Page Cellule rupture (`/shortages`) : par produit, ce qui est commandé, en stock et confirmé ; le tableau d'attribution
+  avec la raison de chaque rang ; la file d'appels. « Appeler » ouvre la page Voix sur l'appel, avec la fiche d'appel à côté
+  de la conversation : le jury voit ce que l'agent sait, et les seules options qu'il a le droit de proposer.
+- Rejeu des scénarios sans micro (`make replay`) : nos tests de non-régression, avec vérification dans l'ERP.
 - Abandonné : le speech-to-speech (on perd le contrôle des chiffres dits et des écritures dans l'ERP).
 
 ## 3. Mesures
@@ -59,6 +63,41 @@ t0 = relâchement de la touche (ou envoi du texte). « Perçu » = l'audio joue 
 - La latence du modèle varie selon la charge du proxy : sur un même appel, les tours sans outil ont pris de 0,9 s à 3,8 s
   (deux tours à 22 h 21 : 3,0 s et 4,0 s perçus).
 - Juste après un `make demo`, l'ERP est lent quelques secondes (un outil a pris 7,5 s une fois) : attendre dix secondes avant d'appeler.
+
+### Rejeu des dix scénarios (`make replay`, 23/11 vers 22 h 50)
+
+Les dix appels de `apps/ai/app/scenarios/regulateur.json` sont rejoués en texte sur le vrai WebSocket `/voice`, chacun sur
+des données remises à zéro, puis l'ERP est vérifié : statut de l'appel, option écrite, bon d'achat, lignes de commande, et
+ce que l'agent a dit ou n'a jamais dit. totalMs = fin de la phrase → premier octet audio de l'agent, mesuré par le serveur.
+
+| # | Scénario | Tours | totalMs médian | totalMs pire | Réussi |
+|---|---|---|---|---|---|
+| 1 | Fournisseur : confirme, complément trop cher, puis s'aligne | 3 | 1 374 | 1 414 | oui |
+| 2 | Fournisseur : prix au-dessus du maximum, ne bouge pas | 3 | 1 513 | 2 502 | oui (voir ci-dessous) |
+| 3 | Client qui refuse les substitutions, numéro de bon | 2 | 699 | 801 | oui |
+| 4 | Grand compte qui accepte un équivalent | 2 | 1 651 | 1 788 | oui |
+| 5 | Camion déjà parti, client attentif à l'origine | 2 | 1 416 | 2 172 | oui |
+| 6 | Client qu'on tutoie, commande de demain | 2 | 753 | 824 | oui |
+| 7 | Cèpes terminés, pas d'autre champignon | 2 | 738 | 834 | oui |
+| 8 | Produit en plus et demande de remise pendant l'appel | 2 | 2 244 | 2 512 | oui |
+| 9 | Mauvaise personne au téléphone | 1 | 1 838 | 1 838 | oui |
+| 10 | Change d'avis deux fois | 1 | 1 763 | 1 763 | non, puis oui après correction |
+
+Sur les 20 tours : **premier son à 1 420 ms en médiane, 2 512 ms au pire** ; premier mot du modèle à 1 540 ms en médiane.
+Phrases tapées (pas de transcription), ouverture non comptée, et sur un tour avec outil le premier son est la phrase d'attente.
+
+Premier passage : 8 sur 10. Les deux échecs :
+
+- **Scénario 2** : le test attendait un appel « à valider », l'ERP le marque « réglé » avec un brouillon à valider quand le
+  fournisseur a confirmé le reste. Le comportement était le bon, l'attente du test était fausse : test corrigé, rejoué, réussi.
+- **Scénario 10** : le client se reprenait dans la même phrase (« du sanglier… ah non, le cerf demain ») et l'agent
+  enregistrait tout de suite ; le deuxième changement d'avis arrivait trop tard. Corrigé dans le prompt : quand le client
+  hésite ou se reprend, l'agent relit son dernier choix et attend le oui. Rejoué : réussi (10 kg de sanglier enregistrés),
+  et le scénario 4 rejoué pour vérifier qu'un choix clair est toujours enregistré sans tour de plus.
+
+Les dix n'ont pas été rejoués ensemble après cette correction : `make replay` le fait en trois minutes.
+
+Pour la démo et la vidéo : [DEMO.md](DEMO.md) (déroulé de 4 minutes, plan de la vidéo, quoi faire si ça dérape).
 
 ## 4. Ce qui a marché, ce qui n'a pas marché
 

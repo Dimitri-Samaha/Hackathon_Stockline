@@ -86,6 +86,37 @@ check("freed stock serves the next client: his call is cancelled", nancay["statu
 status, res = call("POST", f"/api/calls/{calls['Les Jardins et Bois de Sologne']['id']}/supplier-answer", {"confirmedQty": 0, "note": "Saison terminée."})
 check("supplier with nothing to sell: call closed, no purchase order sent", status == 200 and "purchaseOrderId" not in res["call"]["outcome"], res)
 
+# ── Hours: suppliers deliver by 04:30 and trucks leave from 05:30 by default; an arrival needs one hour on the dock.
+call("POST", "/api/admin/reset")
+call("POST", "/api/shortages/plan")
+calls = by_name()
+AUBERGE = chr(76) + chr(39) + "Auberge du Lac de Nançay"
+po = call("GET", "/api/shortages")[1]
+po = next(s for s in po if s["productId"] == PAVE)["incoming"][0]
+check("default arrival 04:30, loadable from 05:30", po["expectedTime"] == "04:30" and po.get("timeIsDefault") and po["usableFrom"].endswith("T05:30"), po)
+before = call("GET", f"/api/calls/{calls['Domaine de Sologne']['id']}")[1]
+first = next(o for o in before["options"] if o["code"] == "backorder")
+check("default hours: tomorrow's arrival leaves on tomorrow's truck", first["date"] == "2026-11-25", first)
+status, res = call("POST", f"/api/calls/{calls[sup['supplier']['name']]['id']}/supplier-answer",
+                   {"confirmedQty": 50, "date": "2026-11-25", "time": "vers 14 h", "extraQty": 47, "price": 24})
+late = next(s for s in call("GET", "/api/shortages")[1] if s["productId"] == PAVE)
+check("hour announced on the phone is kept on the purchase orders", status == 200 and all(p["expectedTime"] == "14:00" and p["usableFrom"] == "2026-11-25T15:00" for p in late["incoming"]), late["incoming"])
+check("the summary says when the goods can leave", "chargeable à partir de 15 h" in res["call"]["outcome"]["summary"], res["call"]["outcome"]["summary"])
+moved_on = call("GET", f"/api/calls/{calls['Domaine de Sologne']['id']}")[1]
+second = next(o for o in moved_on["options"] if o["code"] == "backorder")
+check("arrival at 14:00 misses tomorrow's trucks: the back-order moves to a later tour", second["date"] > "2026-11-25", second)
+line = next(l for l in late["lines"] if l["clientName"] == AUBERGE)
+after = call("GET", f"/api/calls/{calls[AUBERGE]['id']}")[1]
+offer = next((o for o in after["options"] if o["code"] == "backorder"), None)
+check("arrival at 14:00: nothing for a truck that left at 06:45, offered on the next tour instead",
+      not line.get("allocated") and bool(line.get("later")) and offer is not None and offer["date"] > "2026-11-25", {"line": line.get("later"), "options": after["options"]})
+if offer:
+    status, res = call("POST", f"/api/calls/{after['id']}/resolve", {"optionCode": "backorder"})
+    moved = call("GET", f"/api/orders/{res['call']['outcome']['backorderOrderId']}")[1] if status == 200 else {}
+    old = call("GET", f"/api/orders/{after['order']['id']}")
+    still = old[0] == 200 and old[1]["status"] != "cancelled" and any(l["productId"] == PAVE for l in old[1]["lines"])
+    check("the line moves to the later delivery (no double order)", status == 200 and moved.get("deliveryDate") == offer["date"] and not still, res)
+
 call("POST", "/api/admin/reset")
 check("reset empties the call queue", call("GET", "/api/calls")[1] == [])
 print("\nALL GOOD" if not failures else f"\n{len(failures)} FAILURE(S): " + "; ".join(failures))

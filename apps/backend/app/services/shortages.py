@@ -158,6 +158,64 @@ def client_score(profile: Doc) -> tuple[int, list[str]]:
     return score, why
 
 
+# ───────── Hours: when an arrival can leave again ─────────
+
+DEFAULT_ARRIVAL = "04:30"  # suppliers deliver by 04:30 at the latest (data/context/02-journee-type.md)
+DEFAULT_DEPARTURE = "05:30"  # the first trucks leave at 05:30; each route has its own departureTime
+HANDLING_MINUTES = 60  # an arrival needs an hour on the dock (reception, weighing, dispatch) before it can leave again
+
+
+def parse_hour(text: str | None) -> str | None:
+    """An explicit hour in what was said or written → "HH:MM". None when no hour is clearly stated (the default applies).
+    « avant 5 h », « 14h30 », « à 2 heures de l'après-midi », « midi », « en fin de matinée », « dans l'après-midi »."""
+    raw = re.search(r"\b(\d{1,2}):(\d{2})\b", text or "")  # « 14:00 »
+    if raw:
+        return f"{int(raw.group(1)):02d}:{raw.group(2)}" if int(raw.group(1)) < 24 and int(raw.group(2)) < 60 else None
+    t = normalize(text or "")
+    if not t:
+        return None
+    afternoon = "apres-midi" in t or "apres midi" in t or "soir" in t
+    m = re.search(r"(\d{1,2})\s*(?:heures?|h)\s*(\d{2})?(\s*et demie?)?", t)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2) or (30 if m.group(3) else 0))
+        if hour < 12 and afternoon:
+            hour += 12
+        return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+    if "apres-midi" in t or "apres midi" in t:
+        return "14:00"
+    for word, hour in (("minuit", "00:00"), ("fin de matinee", "11:00"), ("midi", "12:00"), ("soir", "18:00")):
+        if re.search(rf"\b{word}\b", t):
+            return hour
+    return None
+
+
+def usable_from(date_: str, arrival: str) -> str:
+    """"YYYY-MM-DDTHH:MM" from which goods arriving at `arrival` on `date_` can be loaded on a truck."""
+    h, m = (int(x) for x in arrival.split(":"))
+    total = h * 60 + m + HANDLING_MINUTES
+    return f"{add_days(date_, total // 1440)}T{total % 1440 // 60:02d}:{total % 60:02d}"
+
+
+def truck_key(date_: str, leaves: str | None) -> str:
+    """"YYYY-MM-DDTHH:MM" at which the truck of a delivery leaves (the route's time, else the default)."""
+    return f"{date_}T{leaves or DEFAULT_DEPARTURE}"
+
+
+def po_arrival(po: Doc) -> tuple[str, bool]:
+    """(arrival hour, is it the default?) of a purchase order: the hour the supplier gave on the phone (expectedTime),
+    else an hour clearly written on the order (« livraison 14 h »), else the default."""
+    explicit = po.get("expectedTime")
+    if not explicit:
+        m = re.search(r"(?:livraison|livre|livree|arrive|arrivee|a quai)[^.;·]{0,40}", normalize(po.get("note") or ""))
+        explicit = parse_hour(m.group(0)) if m else None
+    return (explicit, False) if explicit else (DEFAULT_ARRIVAL, True)
+
+
+def fr_hour(hhmm: str) -> str:
+    h, m = hhmm.split(":")
+    return f"{int(h)} h" + (f" {m}" if m != "00" else "")
+
+
 # ───────── Reading the situation ─────────
 
 
@@ -198,6 +256,8 @@ def _incoming(product_id: str) -> tuple[list[Doc], list[Doc]]:
             if outstanding <= 0:
                 continue
             supplier = crud.suppliers.get(po["supplierId"]) or {}
+            expected = max(po.get("expectedDate") or t, t)
+            arrival, is_default = po_arrival(po)
             row = compact({
                 "purchaseOrderId": po["id"],
                 "number": po["number"],
@@ -207,7 +267,9 @@ def _incoming(product_id: str) -> tuple[list[Doc], list[Doc]]:
                 "status": po["status"],
                 "qty": outstanding,
                 "unitPrice": l["unitPrice"],
-                "expectedDate": max(po.get("expectedDate") or t, t),
+                "expectedDate": expected,
+                "expectedTime": arrival, "timeIsDefault": is_default or None,
+                "usableFrom": usable_from(expected, arrival),  # arrival + one hour on the dock
                 "note": po.get("note"),
             })  # fmt: skip
             (drafts if po["status"] == "draft" else incoming).append(row)
@@ -266,20 +328,26 @@ def _substitute_candidates(product: Doc) -> list[Doc]:
     return [crud.products.rows[pid] for pid in seen]
 
 
-def _supply_by(product_id: str, by_date: str) -> float:
-    """Stock free now + what purchase orders bring by `by_date`."""
+def _supply_by(product_id: str, by_key: str) -> float:
+    """Stock free now + what purchase orders bring in time for a truck leaving at `by_key` (date + hour)."""
     level = stock_levels().get(product_id) or {"available": 0}
     incoming, _ = _incoming(product_id)
-    return round3(max(0, level["available"]) + sum(r["qty"] for r in incoming if r["expectedDate"] <= by_date))
+    return round3(max(0, level["available"]) + sum(r["qty"] for r in incoming if r["usableFrom"] <= by_key))
 
 
-def _backorder_date(client: Doc, not_before: str) -> str | None:
-    """First day after today, on or after `not_before`, when a route serves the client's zone."""
+def _backorder_slot(client: Doc, not_before: str, after_date: str | None = None) -> tuple[str, str] | None:
+    """(date, truck key) of the first tour of the client's zone, after today (and after `after_date`), that leaves once
+    the goods usable from `not_before` (date + hour) can be on it."""
     t = today()
+    zone = client.get("zone", "")
     for i in range(1, 15):
         d = add_days(t, i)
-        if d >= not_before and routing.zone_served_on(client.get("zone", ""), d):
-            return d
+        if (after_date and d <= after_date) or not routing.zone_served_on(zone, d):
+            continue
+        route = routing.route_for(zone, d)
+        key = truck_key(d, route.get("departureTime") if route else None)
+        if key >= not_before:
+            return d, key
     return None
 
 
@@ -328,36 +396,51 @@ def _analyse(product_id: str) -> Doc | None:
     if not short_picked and level["available"] >= -1e-6:
         return None
 
-    # Supply over time: stock not yet picked today, then purchase orders by expected date.
+    # Supply over time, to the hour: stock not yet picked today, then each purchase order from the moment it can leave
+    # again (its arrival hour + one hour on the dock). A truck is served by what is usable when it leaves.
     free_now = round3(max(0, level["onHand"] - picked))
-    supply = [(t, free_now)] + [(r["expectedDate"], r["qty"]) for r in incoming]
-    first_supply = next((d for d, q in sorted(supply) if q > 0), None)
+    supply = [(f"{t}T00:00", free_now)] + [(r["usableFrom"], r["qty"]) for r in incoming]
+    first_supply = next((k for k, q in sorted(supply) if q > 0), None)
 
     todo = [i for i in items if not i["settled"]]
     for i in todo:
         if i["kind"] == "unpicked":
-            i["target"] = i["deliveryDate"]
+            i["target"], i["_key"] = i["deliveryDate"], truck_key(i["deliveryDate"], i.get("truckLeaves"))
         else:  # already left out of today's picking: the earliest we can deliver is a later tour
-            i["target"] = _backorder_date(i["_client"], max(first_supply or t, add_days(t, 1))) if first_supply else None
-    dates = sorted({d for d, _ in supply} | {i["target"] for i in todo if i.get("target")})
+            slot = _backorder_slot(i["_client"], first_supply) if first_supply else None
+            i["target"], i["_key"] = slot if slot else (None, None)
+    keys = sorted({k for k, _ in supply} | {i["_key"] for i in todo if i.get("_key")})
 
-    def cum(d: str) -> float:
-        return sum(q for sd, q in supply if sd <= d)
+    def cum(k: str) -> float:
+        return sum(q for sk, q in supply if sk <= k)
 
     given: list[tuple[str, float]] = []
 
-    def room(d: str) -> float:
-        return min(cum(x) - sum(q for gd, q in given if gd <= x) for x in dates if x >= d)
+    def room(k: str) -> float:
+        return min(cum(x) - sum(q for gk, q in given if gk <= x) for x in keys if x >= k)
+
+    def worth(x: float, need: float) -> float:
+        return 0 if x < min(need, max(0.5, need * 0.1)) else min(x, need)  # a crumb is not worth a delivery
 
     ranked = sorted(todo, key=lambda i: (not i["committed"], -i["score"], i["deliveryDate"], i["number"]))
     for rank, i in enumerate(ranked, start=1):
         i["rank"] = rank
-        x = floor_qty(min(i["need"], room(i["target"])), product["unit"]) if i.get("target") else 0
-        if x < min(i["need"], max(0.5, i["need"] * 0.1)):
-            x = 0  # not worth a delivery
-        i["allocated"] = min(x, i["need"])
+        i["allocated"] = worth(floor_qty(min(i["need"], room(i["_key"])), product["unit"]), i["need"]) if i.get("_key") else 0
         if i["allocated"]:
-            given.append((i["target"], i["allocated"]))
+            given.append((i["_key"], i["allocated"]))
+    # Nothing in time for his truck, but goods arrive later (the supplier announced an hour after the departure, or a
+    # later day): the same quantity can go on his next tour.
+    for i in ranked:
+        later = next((k for k, q in sorted(supply) if q > 0 and i.get("_key") and k > i["_key"]), None)
+        if i["kind"] != "unpicked" or i["allocated"] or not later:
+            continue
+        slot = _backorder_slot(i["_client"], later, after_date=i["deliveryDate"])
+        if slot and slot[1] not in keys:
+            keys = sorted([*keys, slot[1]])
+        qty = worth(floor_qty(min(i["need"], room(slot[1])), product["unit"]), i["need"]) if slot else 0
+        if qty:
+            i["later"] = {"date": slot[0], "qty": qty}
+            given.append((slot[1], qty))
     for i in items:
         if i["settled"]:
             i["state"] = "settled"
@@ -454,6 +537,13 @@ def _options(s: Doc, i: Doc) -> list[Doc]:
             "code": "partial", "qty": alloc, "date": i["deliveryDate"], "unitPrice": i["unitPrice"],
             "label": f"{fr_qty(alloc, unit)} de {s['shortName']} au lieu de {fr_qty(need, unit)}, livrés {fr_date(i['deliveryDate'])}",
         })  # fmt: skip
+    elif i.get("later"):  # the goods arrive after his truck has left: they go on his next tour
+        later = i["later"]
+        options.append({
+            "code": "backorder", "qty": later["qty"], "date": later["date"], "unitPrice": i["unitPrice"],
+            "label": f"{fr_qty(later['qty'], unit)} de {s['shortName']} livrés {fr_date(later['date'])}, la marchandise arrivant après le départ du camion {fr_date(i['deliveryDate'])}"
+            + ("" if later["qty"] >= need else f" (sur les {fr_qty(need, unit)} commandés)"),
+        })  # fmt: skip
 
     # A substitute only for clients who accept them, and only if it can still get on the truck.
     can_load = not (i["kind"] == "short_picked" and i.get("truckLeft"))
@@ -464,7 +554,7 @@ def _options(s: Doc, i: Doc) -> list[Doc]:
                 break
             if "no_frozen" in profile["rules"] and alt["category"] == "surgeles":
                 continue
-            stock = _supply_by(alt["id"], i["deliveryDate"])
+            stock = _supply_by(alt["id"], truck_key(i["deliveryDate"], i.get("truckLeaves")))
             qty = floor_qty(min(missing, stock), alt["unit"])
             if qty < missing * 0.5 or qty <= 0:
                 continue
@@ -490,6 +580,9 @@ def _allocation_reason(s: Doc, i: Doc, n: int) -> str:
         got = f"reçoit ses {fr_qty(i['need'], unit)} {fr_date(i['target'])}"
     elif i["allocated"] > 0:
         got = f"reçoit {fr_qty(i['allocated'], unit)} sur {fr_qty(i['need'], unit)} {fr_date(i['target'])}"
+    elif i.get("later"):
+        got = (f"rien pour son camion {fr_date(i['deliveryDate'])} (départ {fr_hour(i.get('truckLeaves') or DEFAULT_DEPARTURE)}, la marchandise "
+               f"n'est chargeable qu'après) ; {fr_qty(i['later']['qty'], unit)} possibles {fr_date(i['later']['date'])}")  # fmt: skip
     elif s["supply"] > 0:
         got = f"rien d'attribué : les {fr_qty(s['supply'], unit)} disponibles vont aux clients prioritaires"
     else:
@@ -750,27 +843,39 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
             if l["id"] == line_id else l for l in po["lines"]
         ]  # fmt: skip
         lines = [l for l in lines if l["qty"] > 0 or l["id"] != line_id] or lines
-        merged = {**po, "lines": lines, **({"expectedDate": date_} if date_ else {}), "note": " · ".join(x for x in [po.get("note"), note] if x)}
+        merged = {
+            **po, "lines": lines, **({"expectedDate": date_} if date_ else {}), **({"expectedTime": hour} if hour else {}),
+            "note": " · ".join(x for x in [po.get("note"), note] if x),
+        }  # fmt: skip
         return purchasing._save(merged)
+
+    def at(date_: str, hour_: str | None) -> str:
+        """« pour demain mercredi (arrivée 14 h, chargeable à partir de 15 h) » — only when the supplier gave an hour."""
+        if not hour_:
+            return f"pour {fr_date(date_)}"
+        ready = usable_from(date_, hour_)
+        when_ready = fr_hour(ready[11:]) if ready[:10] == date_ else f"{fr_date(ready[:10])} {fr_hour(ready[11:])}"
+        return f"pour {fr_date(date_)} (arrivée {fr_hour(hour_)}, chargeable à partir de {when_ready})"
 
     ref = call.get("purchaseOrder") or call.get("draftPurchaseOrder")
     po = crud.purchase_orders.get(ref["purchaseOrderId"]) if ref else None
     confirmed = input.get("confirmedQty")
     when = input.get("date")
+    hour = parse_hour(input.get("time"))  # an hour clearly announced on the phone replaces the 04:30 default
     stamp = f"Confirmé par téléphone ({ctx.actor_name or 'agent vocal'})" + (f" : {input['time']}" if input.get("time") else "")
 
     if po and po["status"] in ("sent", "partially_received"):
         qty = confirmed if confirmed is not None and abs(confirmed - ref["qty"]) > 1e-6 else None
         edit_line(po, ref["lineId"], qty, when, None, stamp)
         result["purchaseOrderId"] = po["id"]
-        said.append(f"{fr_qty(confirmed if confirmed is not None else ref['qty'], unit)} confirmés pour {fr_date(when or ref['expectedDate'])}")
+        said.append(f"{fr_qty(confirmed if confirmed is not None else ref['qty'], unit)} confirmés {at(when or ref['expectedDate'], hour)}")
     elif po and po["status"] == "draft":
         qty = confirmed if confirmed is not None else input.get("extraQty")
         if qty and qty > 0 and not too_expensive:
             edit_line(po, ref["lineId"], qty, when, price, stamp)
             purchasing.send_purchase_order(ctx, po["id"])
             result["purchaseOrderId"] = po["id"]
-            said.append(f"{fr_qty(qty, unit)} commandés pour {fr_date(when or ref['expectedDate'])}")
+            said.append(f"{fr_qty(qty, unit)} commandés {at(when or ref['expectedDate'], hour)}")
         elif qty and qty > 0:
             edit_line(po, ref["lineId"], qty, when, price, f"Prix annoncé {fr_num(price)} € : à valider par l'acheteur")
             result["needsValidation"] = po["id"]
@@ -787,13 +892,16 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
             "lines": [compact({"productId": product["id"], "qty": extra, "unitPrice": price})],
             "note": f"{'Commande anticipée (prévision)' if call.get('trigger') == 'forecast' else 'Complément rupture'}, commandé par téléphone ({ctx.actor_name or 'agent vocal'})",
         }))  # fmt: skip
+        extra_hour = hour if not po or not input.get("extraDate") or input.get("extraDate") == when else None
+        if extra_hour:  # the announced hour is the one of this delivery only if no other date was given for it
+            created = purchasing._save({**created, "expectedTime": extra_hour})
         if too_expensive:
             result["needsValidation"] = created["id"]
             said.append(f"{fr_qty(extra, unit)} de plus possibles à {fr_num(price)} €, au-dessus du prix habituel ({fr_num(usual)} €) : brouillon à valider par l'acheteur")
         else:
             purchasing.send_purchase_order(ctx, created["id"])
             result["extraPurchaseOrderId"] = created["id"]
-            said.append(f"{fr_qty(extra, unit)} de plus commandés pour {fr_date(created['expectedDate'])}")
+            said.append(f"{fr_qty(extra, unit)} de plus commandés {at(created['expectedDate'], extra_hour)}")
     if not said:
         said.append("rien de confirmé")
 
@@ -865,7 +973,12 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
             "note": f"Reliquat de {order['number']} (rupture {product['name']})", "source": "voice_agent" if ctx.actor == "voice_agent" else "phone",
         })  # fmt: skip
         orders.confirm_order(ctx, new["id"])
-        _patch_line(order, line["id"], {"note": f"Rupture : reliquat de {fr_qty(qty, unit)} livré {fr_date(option['date'])} ({new['number']})"})
+        if prepared:
+            _patch_line(order, line["id"], {"note": f"Rupture : reliquat de {fr_qty(qty, unit)} livré {fr_date(option['date'])} ({new['number']})"})
+        elif len(order["lines"]) == 1:  # not prepared yet: the line moves to the later delivery
+            orders.cancel_order(ctx, order["id"])
+        else:
+            orders.delete_line(ctx, order["id"], line["id"])
         result.update({"backorderOrderId": new["id"], "backorderNumber": new["number"], "qty": qty, "date": option["date"]})
         summary = f"reliquat de {fr_qty(qty, unit)} de {name} livré {fr_date(option['date'])} (commande {new['number']})"
     elif code == "partial":

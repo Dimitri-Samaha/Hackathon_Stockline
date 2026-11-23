@@ -55,7 +55,7 @@ async def record_supplier_answer(
     ctx: ToolContext,
     confirmed_qty: float | None = Field(None, description="Quantité que le fournisseur confirme sur ce qui était déjà commandé ou prévu (0 s'il ne peut rien livrer)"),
     date: str | None = Field(None, description="Date de livraison confirmée, YYYY-MM-DD"),
-    time: str | None = Field(None, description="Heure ou créneau annoncé, en clair : « avant 5 h »"),
+    time: str | None = Field(None, description="Heure d'arrivée à notre quai qu'il annonce, avec le chiffre : « avant 5 h », « 14 h ». Vide s'il ne donne pas d'heure : 4 h 30 par défaut"),
     extra_qty: float | None = Field(None, description="Quantité EN PLUS qu'il peut livrer"),
     extra_date: str | None = Field(None, description="Date de livraison de ce complément, YYYY-MM-DD, si différente"),
     price: float | None = Field(None, description="Prix unitaire annoncé pour le complément (ou pour la commande en brouillon), en euros"),

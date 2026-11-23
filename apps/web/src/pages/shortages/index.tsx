@@ -19,6 +19,7 @@ import {
 } from "@/ui";
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const hourWord = (hhmm: string) => { const [h, m] = hhmm.split(":"); return `${Number(h)} h${m === "00" ? "" : ` ${m}`}`; };
 const dayWord = (iso: string | undefined, today: string) => (!iso ? "—" : iso === today ? "ce matin" : fmtDate(iso));
 
 export default function ShortagesPage() {
@@ -161,6 +162,11 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
             <Qty value={l.allocated} unit={s.unit} className="font-medium" />
             <span className={cn("text-muted-foreground", l.target && l.target > l.deliveryDate && "text-warning")}>{dayWord(l.target, today)}</span>
           </span>
+        ) : l.later ? (
+          <span className="flex items-center justify-end gap-2 whitespace-nowrap" title="La marchandise arrive après le départ de son camion">
+            <Qty value={l.later.qty} unit={s.unit} />
+            <span className="text-warning">{dayWord(l.later.date, today)}</span>
+          </span>
         ) : <span className="text-destructive">rien</span>,
     },
     {
@@ -207,7 +213,7 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
       </div>
       <p className="mb-2 text-[12px] leading-relaxed text-muted-foreground">
         {s.supplier.name ? `${s.supplier.name}${s.supplier.city ? ` (${s.supplier.city})` : ""}` : "Fournisseur non renseigné"}
-        {s.incoming.map((p) => ` · ${p.number} : ${fmtQty(p.qty, s.unit)} attendus ${fmtDate(p.expectedDate)}`).join("")}
+        {s.incoming.map((p) => ` · ${p.number} : ${fmtQty(p.qty, s.unit)} attendus ${fmtDate(p.expectedDate)}${p.expectedTime ? ` à ${hourWord(p.expectedTime)}${p.timeIsDefault ? " (heure par défaut)" : ""}` : ""}`).join("")}
         {s.draftPurchaseOrders.map((p) => ` · brouillon ${p.number} : ${fmtQty(p.qty, s.unit)} à confirmer`).join("")}
         {s.reason ? ` · ${s.reason}` : ""}
       </p>

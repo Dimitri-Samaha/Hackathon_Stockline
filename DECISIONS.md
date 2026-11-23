@@ -36,6 +36,10 @@ _À compléter au fil de l'eau : quoi, pourquoi, ce qu'on a essayé et abandonn�
   avec la raison de chaque rang ; la file d'appels. « Appeler » ouvre la page Voix sur l'appel, avec la fiche d'appel à côté
   de la conversation : le jury voit ce que l'agent sait, et les seules options qu'il a le droit de proposer.
 - Rejeu des scénarios sans micro (`make replay`) : nos tests de non-régression, avec vérification dans l'ERP.
+- Calcul à l'heure, pas au jour : un arrivage n'est attribué à un camion que s'il est à quai une heure avant son départ.
+  Par défaut 4 h 30 pour l'arrivée et 5 h 30 pour le premier départ (nos documents) ; si le fournisseur annonce une autre
+  heure pendant l'appel, ou si elle est écrite sur le bon, elle remplace la valeur par défaut et les clients concernés
+  passent à la tournée suivante. Avant, un fournisseur qui disait « demain 14 h » faisait promettre une livraison demain matin.
 - Abandonné : le speech-to-speech (on perd le contrôle des chiffres dits et des écritures dans l'ERP).
 
 ## 3. Mesures

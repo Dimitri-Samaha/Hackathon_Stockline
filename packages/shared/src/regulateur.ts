@@ -88,6 +88,10 @@ export interface CallSummary {
 export interface ShortageIncoming {
   purchaseOrderId: string; number: string; lineId: string; supplierId: string; supplierName: string;
   status: string; qty: number; unitPrice: number; expectedDate: string; note?: string;
+  /** Arrival hour "HH:MM": announced by the supplier, else the 04:30 default (timeIsDefault). */
+  expectedTime?: string; timeIsDefault?: boolean;
+  /** "YYYY-MM-DDTHH:MM" from which the goods can leave on a truck: arrival + one hour on the dock. */
+  usableFrom?: string;
 }
 
 export interface ShortageLine {
@@ -96,6 +100,8 @@ export interface ShortageLine {
   unitPrice: number; score: number; scoreReasons: string[]; committed: boolean; settled: boolean;
   routeName?: string; driver?: string; truckLeaves?: string; eta?: string; truckLeft?: boolean;
   target?: string; rank?: number; allocated?: number; state: "to_call" | "served" | "settled";
+  /** Nothing in time for this truck, but this quantity can go on the client's next tour. */
+  later?: { date: string; qty: number };
 }
 
 export interface Shortage {

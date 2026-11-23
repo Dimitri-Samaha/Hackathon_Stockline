@@ -77,6 +77,21 @@ passe à `done`, et le plan est recalculé pour les autres clients.
    n'est pas parti, et seulement une coupe de même nature : jamais un civet à la place d'un pavé), retrait.
 5. Chaque décision porte une phrase d'explication (`allocationReason`).
 
+## Les horaires : quand un arrivage peut repartir
+
+Par défaut (documents de l'entreprise) : un fournisseur livre à **4 h 30** au plus tard, les premiers camions partent à
+**5 h 30**, et il faut **une heure** entre l'arrivée d'une marchandise et son départ dans un camion.
+
+- Chaque arrivage a une heure d'arrivée `expectedTime` : celle annoncée par le fournisseur pendant l'appel (champ `time` de
+  `supplier-answer`, texte libre : « avant 5 h », « 14 h », « dans l'après-midi »), sinon une heure écrite clairement sur le
+  bon (« livraison 14 h »), sinon 4 h 30 (`timeIsDefault`).
+- `usableFrom` = arrivée + 1 h. Un camion n'est servi que par ce qui est chargeable à son heure de départ : celle de sa
+  tournée (`truckLeaves`), sinon 5 h 30.
+- Un arrivage qui manque le camion du jour sert la tournée suivante du client. Pour une commande pas encore préparée,
+  la ligne reçoit `later` (date et quantité) et la fiche d'appel propose une option `backorder` à cette date ; si le client
+  l'accepte, la ligne est déplacée sur la nouvelle commande.
+- Sans heure annoncée, rien ne change : 4 h 30 + 1 h = 5 h 30, l'arrivage du jour part dans les camions du jour.
+
 ## Exemple : fiche d'appel client
 
 ```json

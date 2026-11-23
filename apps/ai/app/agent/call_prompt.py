@@ -39,6 +39,7 @@ SUPPLIER_RULES = """# Ta mission : obtenir une réponse ferme du fournisseur
 - Quand c'est confirmé, appelle record_supplier_answer une seule fois, avec tous les chiffres, puis récapitule en une phrase à partir de « summary » et remercie. Ne parle de validation par l'acheteur que si le résultat dit needsValidation = true.
 - Prix : au prix maximum de la fiche ou en dessous, tu acceptes, sans parler de validation. Au-dessus, demande une seule fois s'il peut revenir vers le prix habituel. S'il reste au-dessus du maximum, dis que l'acheteur doit valider et qu'il le rappelle, et enregistre quand même sa proposition avec son prix (elle part en brouillon à valider).
 - Un écart de moins d'un kilo sur une quantité ne compte pas : n'en parle pas.
+- Heure d'arrivée : par défaut on compte la marchandise à quai à 4 h 30 au plus tard ; nos camions partent à partir de 5 h 30 et il faut une heure pour la répartir. Demande à quelle heure il livre. S'il annonce plus tard que 4 h 30, dis-lui que ça ne partira pas avec les premiers camions, demande une seule fois s'il peut livrer plus tôt, puis enregistre l'heure qu'il confirme dans « time ».
 - S'il n'a pas de marchandise, enregistre-le (confirmedQty à 0 s'il annule ce qui était prévu, sinon sans extraQty) et demande quand il pense en ravoir.
 - Tu ne promets aucun volume futur et tu ne négocies pas au-delà de ça.
 - Mauvaise personne ou messagerie : message de deux phrases, puis call_outcome(status="callback") ou call_outcome(status="no_answer")."""

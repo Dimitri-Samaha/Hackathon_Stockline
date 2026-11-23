@@ -12,13 +12,15 @@ quoi, puis appelle chaque client touché avant le départ du camion. Chaque rés
 | Pourquoi la voix ? | Il faut une décision en quelques minutes, d'un chef ou d'un fournisseur qui travaille au téléphone. Un message lu à 9 h arrive trop tard. |
 
 Pourquoi pas la simple prise de commande : c'est le cœur du produit du jury et le cas que la plupart des équipes
-traiteront. 78 de nos 86 clients refusent les substitutions : la rupture est le moment où une erreur coûte le plus.
+traiteront. 36 de nos 86 clients refusent toute substitution et 40 ne l'acceptent que s'ils sont prévenus : la rupture
+est le moment où une erreur coûte le plus.
 
 ## 2. Choix techniques
 
 _À compléter au fil de l'eau : quoi, pourquoi, ce qu'on a essayé et abandonné._
 
-- Moteur d'allocation déterministe (score par client, raison lisible) plutôt qu'une décision du LLM.
+- Moteur d'allocation déterministe (score par client, raison lisible) plutôt qu'une décision du LLM. Détail et
+  API dans [REGULATEUR-API.md](REGULATEUR-API.md) ; test de bout en bout : `make smoke` (19 vérifications).
 - Fiche d'appel (« call brief ») préparée par le backend : l'agent parle à partir d'elle, sans chercher.
 - Règles appliquées dans le code, pas dans le prompt : pas de substitution hors options, pas de remise, pas de stock non confirmé.
 

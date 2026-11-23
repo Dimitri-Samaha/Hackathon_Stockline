@@ -29,6 +29,15 @@ ps: ## container status
 reset: ## reload the ERP from the data pack (wipes your changes; works for Docker and local)
 	@curl -fsS -X POST http://localhost:$(API_PORT)/api/admin/reset && echo
 
+plan: ## Le Régulateur: build the call queue for every short product
+	@curl -fsS -X POST http://localhost:$(API_PORT)/api/shortages/plan -H 'x-actor: system' >/dev/null && echo "call queue ready → http://localhost:$(API_PORT)/api/calls?status=open"
+
+demo: ## reset the data, then build the call queue (run before each demo)
+	@$(MAKE) -s reset && $(MAKE) -s plan
+
+smoke: ## Le Régulateur end-to-end check against the running ERP (RESETS the data before and after)
+	@python3 apps/backend/tests/regulateur_smoke.py http://localhost:$(API_PORT)
+
 rebuild: ## after adding a dependency (pyproject.toml or package.json changed)
 	$(COMPOSE) build --no-cache && $(COMPOSE) up -d
 

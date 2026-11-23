@@ -1,0 +1,92 @@
+"""Le Régulateur — end-to-end smoke test against a running ERP (stdlib only).
+
+    python3 apps/backend/tests/regulateur_smoke.py [http://localhost:4000]     (or: make smoke)
+
+It RESETS the data pack, plays one full shortage (supplier call, re-plan, client calls), checks what was
+written to the ERP, then resets again. Run it after every backend change.
+"""
+
+import json
+import sys
+import urllib.error
+import urllib.request
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:4000").rstrip("/")
+PAVE, CEPE = "prd_0018", "prd_0038"
+failures: list[str] = []
+
+
+def call(method: str, path: str, body: dict | None = None) -> tuple[int, object]:
+    req = urllib.request.Request(
+        BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"content-type": "application/json", "x-actor": "voice_agent", "x-actor-name": "smoke"},
+    )  # fmt: skip
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read() or "null")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or "null")
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    print(("  ok   " if ok else "  FAIL ") + label + (f" — {detail}" if detail and not ok else ""))
+    if not ok:
+        failures.append(label)
+
+
+def by_name() -> dict[str, dict]:
+    return {(c.get("client") or c.get("supplier"))["name"]: c for c in call("GET", "/api/calls")[1]}
+
+
+call("POST", "/api/admin/reset")
+status, shortages = call("GET", "/api/shortages")
+names = {s["productId"]: s for s in shortages}
+check("two short products detected (pavé de cerf, cèpes)", status == 200 and set(names) == {PAVE, CEPE}, list(names))
+check("pavé de cerf: 5 affected orders, 50 kg incoming", len(names[PAVE]["lines"]) == 5 and names[PAVE]["supply"] == 50, names[PAVE]["supply"])
+
+status, _ = call("POST", "/api/shortages/plan")
+calls = by_name()
+check("plan builds 9 calls (2 suppliers, 7 clients)", status == 200 and len(calls) == 9, len(calls))
+domaine, loiret, marco = calls["Domaine de Sologne"], calls["La Volaillerie de Loiret"], calls["L'Atelier de Marco"]
+check("a client who refuses substitutions is never offered one", all(o["code"] != "substitute" for o in domaine["options"] + marco["options"]))
+check("a client who accepts equivalents is offered one", any(o["code"] == "substitute" for o in loiret["options"]))
+check("Paris truck already left, Sologne truck not yet", marco["order"]["truckLeft"] and not domaine["order"]["truckLeft"])
+check("every brief has an opening sentence", all(c.get("opening") for c in calls.values()))
+
+sup = calls["Venaisons d'Europe Import"]
+status, res = call("POST", f"/api/calls/{sup['id']}/supplier-answer", {"confirmedQty": 50, "date": "2026-11-25", "extraQty": 30, "price": 25.5})
+check("supplier answer accepted, extra purchase order sent", status == 200 and res["call"]["status"] == "done" and "extraPurchaseOrderId" in res["call"]["outcome"], res)
+check("supply is now 80 kg", res["shortage"]["supply"] == 80, res["shortage"]["supply"])
+
+status, res = call("POST", f"/api/calls/{sup['id']}/supplier-answer", {"confirmedQty": 50})
+check("a closed call cannot be answered twice (409)", status == 409, status)
+
+status, res = call("POST", f"/api/calls/{marco['id']}/resolve", {"optionCode": "substitute"})
+check("an option that was not offered is refused (400)", status == 400 and res["error"]["code"] == "option_not_offered", res)
+
+status, res = call("POST", f"/api/calls/{domaine['id']}/resolve", {"optionCode": "backorder"})
+back = res["call"]["outcome"] if status == 200 else {}
+check("back-order created and confirmed for Domaine de Sologne", status == 200 and back.get("backorderOrderId"), res)
+if back.get("backorderOrderId"):
+    order = call("GET", f"/api/orders/{back['backorderOrderId']}")[1]
+    check("back-order keeps the client's negotiated price", order["status"] == "confirmed" and order["lines"][0]["unitPrice"] == domaine["order"]["unitPrice"], order["lines"])
+check("the open complaint was resolved", bool(back.get("clientEventIds")))
+
+sub = next(o for o in loiret["options"] if o["code"] == "substitute")
+status, res = call("POST", f"/api/calls/{loiret['id']}/resolve", {"optionCode": "substitute", "productId": sub["productId"], "qty": 10})
+lines = res["order"]["lines"] if status == 200 else []
+check("substitute added to a prepared order", status == 200 and any(l.get("substituteFor") == PAVE and l.get("preparedQty") == 10 for l in lines), res)
+
+status, res = call("POST", f"/api/calls/{marco['id']}/outcome", {"status": "no_answer", "note": "messagerie"})
+check("no answer recorded, call stays open", status == 200 and res["status"] == "no_answer", res)
+
+nancay = call("GET", f"/api/calls/{calls[chr(76) + chr(39) + 'Auberge du Lac de Nançay']['id']}")[1]
+check("freed stock serves the next client: his call is cancelled", nancay["status"] == "cancelled", nancay["status"])
+
+status, res = call("POST", f"/api/calls/{calls['Les Jardins et Bois de Sologne']['id']}/supplier-answer", {"confirmedQty": 0, "note": "Saison terminée."})
+check("supplier with nothing to sell: call closed, no purchase order sent", status == 200 and "purchaseOrderId" not in res["call"]["outcome"], res)
+
+call("POST", "/api/admin/reset")
+check("reset empties the call queue", call("GET", "/api/calls")[1] == [])
+print("\nALL GOOD" if not failures else f"\n{len(failures)} FAILURE(S): " + "; ".join(failures))
+sys.exit(1 if failures else 0)

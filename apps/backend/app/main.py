@@ -32,6 +32,7 @@ from app.routers import (
     pricing,
     products,
     purchase_orders,
+    shortages,
     stock,
     supplier_events,
     suppliers,
@@ -101,6 +102,8 @@ for router in [
     logistics.routes,
     logistics.route_runs,
     context.router,
+    shortages.shortages,
+    shortages.calls,
 ]:
     app.include_router(router, responses=ERROR_RESPONSES)
 

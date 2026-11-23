@@ -1,0 +1,42 @@
+{
+  "slug": "gibiers-de-sologne",
+  "name": "Gibiers de Sologne",
+  "trade": "gibier et volaille fine",
+  "region": "Sologne, Val de Loire et Paris",
+  "city": "Romorantin-Lanthenay",
+  "employees": 14,
+  "clients": 86,
+  "products": 52,
+  "suppliers": 9,
+  "orders": 15029,
+  "stockoutPct": 1.7,
+  "worstStockouts": [
+    "PLT-BRE:294",
+    "BIC-PAV:285",
+    "BIC-CIV:108",
+    "POL-BRE:27",
+    "CER-ELE:23"
+  ],
+  "seedMB": 38.9,
+  "generationSeconds": 3,
+  "counts": {
+    "products": 52,
+    "clients": 86,
+    "clientPrices": 70,
+    "suppliers": 9,
+    "supplierPrices": 58,
+    "lots": 11590,
+    "stockMovements": 67652,
+    "orders": 15029,
+    "purchaseOrders": 3539,
+    "invoices": 10187,
+    "payments": 7130,
+    "routes": 5,
+    "routeRuns": 2766,
+    "clientEvents": 3660,
+    "supplierEvents": 695,
+    "tags": 30,
+    "priceRules": 8,
+    "contextEntries": 1050
+  }
+}

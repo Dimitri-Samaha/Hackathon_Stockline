@@ -25,7 +25,7 @@ curl -s 'localhost:4000/api/calls?status=open' | python3 -m json.tool | head -80
 | GET | `/api/calls/{id}` | Une fiche d'appel : tout ce que l'agent doit savoir |
 | POST | `/api/calls/{id}/supplier-answer` | Ce qu'a dit le fournisseur → commandes d'achat, puis re-planification |
 | POST | `/api/calls/{id}/resolve` | Ce qu'a choisi le client → commande, reliquat, réclamation résolue |
-| POST | `/api/calls/{id}/outcome` | `in_progress`, `no_answer`, `callback`, `escalated`, `todo` (rien n'est écrit dans les commandes) |
+| POST | `/api/calls/{id}/outcome` | `in_progress`, `no_answer`, `callback`, `escalated`, `todo` (rien n'est écrit dans les commandes). Sur un appel déjà `done`, `callback` ou `escalated` avec une `note` n'ouvre pas l'appel : la note est gardée dans `followUp` (ex. « demande un geste commercial ») |
 
 Statuts d'un appel : `todo` → `in_progress` → `done` ; ou `no_answer`, `callback`, `escalated` ; `cancelled` quand
 la re-planification montre que l'appel n'est plus nécessaire (le client est finalement servi).
@@ -270,3 +270,23 @@ passe à `done`, et le plan est recalculé pour les autres clients.
 3. Proposer les `options` dans l'ordre, deux au plus à la fois, avec leur `label`.
 4. Client : `POST …/resolve`. Fournisseur : `POST …/supplier-answer`. Pas de réponse : `POST …/outcome`.
 5. Relire `outcome.summary` de la réponse pour le récapitulatif oral.
+
+`shortage.shortOnDelivery` = ce qui manquera vraiment le jour de la livraison (`missing` moins ce qu'on peut encore
+mettre dans ce camion). C'est le chiffre de `opening`. `opening` tutoie quand `client.register` vaut `tu`.
+
+## Côté voix (workstream B) : ce qui est branché
+
+Lancer un appel : page Voix avec l'identifiant de l'appel, **http://localhost:5173/voice?call=call_0002**.
+L'agent « décroche », dit `opening`, puis on joue le client ou le fournisseur (Espace, ou phrase tapée).
+Pour C : le bouton « Appeler » de la Cellule rupture est un simple lien vers cette adresse.
+
+| Quoi | Où | Pourquoi |
+|---|---|---|
+| Prompt d'appel court (≈ 1 500 tokens au lieu de ≈ 27 000) construit depuis la fiche | `apps/ai/app/agent/call_prompt.py` | Réponse plus rapide, rien à inventer : tout ce que l'agent peut dire est dans la fiche |
+| Outils liés à l'appel : `resolve_call`, `record_supplier_answer`, `call_outcome`, `check_product`, `add_to_order` | `apps/ai/app/tools/calls.py` | L'identifiant de l'appel vient de la session, jamais du modèle. 4 outils au lieu de 16. `check_product` et `add_to_order` font recherche + stock + prix client (+ ajout) en un seul appel |
+| Modèle rapide pour les appels (`CALL_LLM_MODEL`, par défaut `claude-haiku-5-5` avec Anthropic) | `apps/ai/app/config.py`, `clients/factory.py` | Le tour d'appel est simple : la décision est déjà prise par le moteur. Mettre `CALL_LLM_MODEL=claude-sonnet-5-5` dans `.env` pour revenir au gros modèle |
+| Phrase d'attente dite dès que le modèle COMMENCE un appel d'outil (`LLMToolStart`) | `clients/anthropic.py`, `agent/loop.py`, `services/voice_session.py` | Premier son sans attendre la fin de l'écriture des arguments |
+| Chiffres dits à l'oral (« 19,5 kg » → « dix-neuf kilos et demi », « 996 » pour un numéro de commande) | `apps/ai/app/agent/spoken.py` | Code déterministe juste avant la synthèse vocale, le texte affiché garde les chiffres |
+| Ouverture sans modèle | `services/voice_session.py` (`run_opening`) | La première phrase vient de la fiche : instantanée, et non comptée dans nos mesures de latence |
+
+Tests : `apps/ai/tests/test_regulateur_calls.py` (dans `make test`).

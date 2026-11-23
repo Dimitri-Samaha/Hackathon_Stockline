@@ -21,6 +21,7 @@ class StartMessage(WireModel):
     type: Literal["start"] = "start"
     session_id: str | None = None
     actor_name: str | None = None
+    call_id: str | None = None  # outbound call (Le Régulateur): the agent loads this call brief and speaks first
 
 
 class AudioStartMessage(WireModel):

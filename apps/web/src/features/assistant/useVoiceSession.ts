@@ -199,7 +199,9 @@ export function useVoiceSession() {
     const sock = new WebSocket(wsUrl());
     sock.binaryType = "arraybuffer";
     ws.current = sock;
-    sock.onopen = () => sock.send(JSON.stringify({ type: "start", sessionId: sessionId.current, actorName: "Agent vocal" } satisfies VoiceClientMessage));
+    // /voice?call=call_0003 → outbound call of the "cellule rupture": the server loads that call brief and the agent speaks first.
+    const callId = new URLSearchParams(location.search).get("call") ?? undefined;
+    sock.onopen = () => sock.send(JSON.stringify({ type: "start", sessionId: sessionId.current, actorName: "Agent vocal", callId } satisfies VoiceClientMessage));
     sock.onmessage = onMessage;
     sock.onclose = () => {
       if (ws.current !== sock) return;

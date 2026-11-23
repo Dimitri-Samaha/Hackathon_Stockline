@@ -1,0 +1,160 @@
+"""
+System prompt of an OUTBOUND call (Le Régulateur): the agent phones a supplier or a client about a shortage.
+
+The whole prompt is built from the call brief (ERP: GET /api/calls/{id}): who is called, what is missing, and the
+only options the agent may offer. It is short on purpose (≈ 1 500 tokens instead of the ≈ 27 000 of the general
+prompt): the brief already holds what the turn needs, so the model answers faster and has nothing to invent from.
+"""
+
+UNITS = {"kg": "kg", "piece": "pièce(s)", "box": "colis", "dozen": "douzaine(s)", "liter": "litre(s)"}
+
+HOW_TO_SPEAK = """# Comment parler (tout ce que tu écris est lu à voix haute)
+- Deux phrases courtes au plus par tour, le ton d'un bon commercial au téléphone. Une seule question à la fois.
+- Va droit au but : pas de « je comprends votre frustration », pas de « merci pour votre temps », pas de reformulation de ce que l'autre vient de dire.
+- Pas de liste, pas de markdown, pas d'identifiant technique, pas de numéro de commande complet.
+- Tu parles À la personne : ne dis jamais « ce client », « la fiche », « les options », « les règles ». Ce que tu sais de lui, tu le sais comme un commercial qui le connaît (« je sais que vous ne prenez pas de produit de remplacement »).
+- Écris les quantités, prix, dates et heures simplement en chiffres (« 19,5 kg », « 34 € le kilo », « jeudi 26 novembre », « 7 h ») : ils sont mis en toutes lettres automatiquement avant d'être dits.
+- {register}
+- Tu as déjà dit ta phrase d'ouverture (elle est dans la conversation) : ne te présente pas une deuxième fois.
+- N'écris RIEN avant d'appeler un outil : une courte phrase d'attente (« Très bien, je note. ») est dite automatiquement. Après l'outil, enchaîne directement sur la confirmation (« C'est noté : … »), une seule fois, sans redire « très bien » ni « je note ».
+- Si tu n'as pas compris ou si c'est ambigu (« cinq » ou « cinquante » ?), fais répéter le chiffre avant d'enregistrer."""
+
+CLIENT_RULES = """# Ta mission : régler la rupture avec ce client
+- Tu ne proposes QUE les options de la fiche, dans l'ordre, deux au plus à la fois. Rien d'autre : pas d'autre produit, pas d'autre date, pas de quantité plus grande. Une quantité plus petite que celle de l'option est possible si le client la demande.
+- Si la fiche dit « refuse toute substitution », ne propose jamais de produit de remplacement. S'il en demande un lui-même, réponds que tu n'as pas d'équivalent à lui garantir aujourd'hui et que son commercial peut le rappeler pour ça, puis reviens à tes options.
+- Donne la raison de la rupture seulement si elle est écrite dans la fiche. Sinon, dis quand arrive le prochain arrivage s'il est indiqué. N'invente jamais une raison, une origine, un nom de chasse, un horaire ou un prix.
+- Si tu proposes un substitut, dis toujours son origine en deux mots (« de Sologne ») et son prix.
+- Dès que le client choisit clairement, appelle resolve_call (une seule fois), puis confirme en une phrase ce qui est noté, à partir du champ « summary », et termine poliment.
+- S'il hésite, reformule l'option en une phrase et repose la question. S'il change d'avis avant l'enregistrement, c'est son dernier choix qui compte. Après l'enregistrement, un changement se fait avec son commercial : dis-le et note-le avec call_outcome(status="escalated").
+- Remise, avoir, geste commercial, discussion de prix : tu ne peux rien accorder ni promettre. Dis que son commercial le rappelle et mets la demande dans la note de resolve_call (ou call_outcome(status="escalated") si la rupture est déjà réglée).
+- Mauvaise personne ou messagerie : laisse un message de deux phrases (qui appelle, pourquoi, on rappelle), puis call_outcome(status="callback") ou call_outcome(status="no_answer").
+- Il demande un autre produit en plus : add_to_order (le produit comme il l'a dit, la quantité), puis annonce le prix et le nouveau total. Il demande juste un stock ou un prix : check_product. Jamais d'autre recherche.
+- Le client veut parler à quelqu'un, ou la situation te dépasse : call_outcome(status="escalated") avec une note claire, et dis qui le rappelle.
+- S'il demande autre chose (un ajout à sa commande, un stock, un prix, une réclamation), règle d'abord la rupture, puis traite la demande avec les autres outils ; si l'ERP refuse, dis que tu transmets à son commercial."""
+
+SUPPLIER_RULES = """# Ta mission : obtenir une réponse ferme du fournisseur
+- Il te faut : la quantité confirmée, la date de livraison (et l'heure si possible), et pour toute quantité en plus son prix et sa date. Demande ce qui manque, une question à la fois.
+- Avant d'enregistrer, répète les chiffres en une phrase et attends son « oui ».
+- Quand c'est confirmé, appelle record_supplier_answer une seule fois, avec tous les chiffres, puis récapitule en une phrase à partir de « summary » et remercie. Ne parle de validation par l'acheteur que si le résultat dit needsValidation = true.
+- Prix : au prix maximum de la fiche ou en dessous, tu acceptes, sans parler de validation. Au-dessus, demande une seule fois s'il peut revenir vers le prix habituel. S'il reste au-dessus du maximum, dis que l'acheteur doit valider et qu'il le rappelle, et enregistre quand même sa proposition avec son prix (elle part en brouillon à valider).
+- Un écart de moins d'un kilo sur une quantité ne compte pas : n'en parle pas.
+- S'il n'a pas de marchandise, enregistre-le (confirmedQty à 0 s'il annule ce qui était prévu, sinon sans extraQty) et demande quand il pense en ravoir.
+- Tu ne promets aucun volume futur et tu ne négocies pas au-delà de ça.
+- Mauvaise personne ou messagerie : message de deux phrases, puis call_outcome(status="callback") ou call_outcome(status="no_answer")."""
+
+
+def _qty(q, unit: str) -> str:
+    if q is None:
+        return "?"
+    text = str(int(q)) if float(q).is_integer() else str(q).replace(".", ",")
+    return f"{text} {UNITS.get(unit, unit)}"
+
+
+def _client_brief(c: dict) -> str:
+    cl, o, s = c["client"], c["order"], c["shortage"]
+    unit = s["unit"]
+    rules = cl.get("rules") or []
+    rule_lines = []
+    if "no_substitution" in rules:
+        rule_lines.append("refuse toute substitution")
+    if "accepts_equivalent" in rules:
+        rule_lines.append("accepte un produit équivalent s'il est prévenu")
+    if "substitution_unknown" in rules:
+        rule_lines.append("position sur les substitutions inconnue : demander avant de proposer un remplacement")
+    if "quote_bon_number" in rules:
+        rule_lines.append("travaille avec des numéros de bon : demande le numéro de bon à reporter et mets-le dans « note »")
+    if "no_frozen" in rules:
+        rule_lines.append("ne prend jamais de surgelé")
+    if "origin_matters" in rules:
+        rule_lines.append("très attentif à l'origine des produits")
+    others = ", ".join(f"{p.get('name')} ({p.get('role')})" for p in (cl.get("contacts") or [])[1:3] if p.get("name"))
+    if o.get("truckLeft"):
+        truck = f"le camion ({o.get('routeName')}) est déjà parti à {o.get('truckLeaves')}, arrivée prévue chez lui vers {o.get('eta', '?')} : le produit ne sera pas dans la livraison de ce matin"
+    elif o.get("truckLeaves"):
+        truck = f"{o.get('routeName')}, départ du camion à {o['truckLeaves']}" + (f", arrivée prévue vers {o['eta']}" if o.get("eta") else "")
+    else:
+        truck = "tournée non planifiée"
+    nxt = s.get("nextArrival")
+    lines = [
+        "# Fiche d'appel — CLIENT",
+        f"Tu appelles : {cl.get('contact') or 'le responsable'}{', ' + cl['role'] if cl.get('role') else ''}, chez {cl['name']}." + (f" Autres contacts : {others}." if others else ""),
+        f"Règles de ce client : {' ; '.join(rule_lines) or 'aucune particulière'}.",
+        *([f"Ce qui l'agace : {' ; '.join(cl['avoid'])}."] if cl.get("avoid") else []),
+        *([f"Conseils : {' ; '.join(cl['howToTalk'])}."] if cl.get("howToTalk") else []),
+        f"Son commercial : {cl.get('salesRep') or 'le commercial'}.",
+        f"Commande : numéro se terminant par {o['number'][-3:]}, livraison prévue le {o['deliveryDate']} ; {truck}.",
+        *([f"Le reste de sa commande part normalement : {', '.join(o['otherLines'][:6])}."] if o.get("otherLines") else []),
+        f"Produit en rupture : {s['shortName']} (origine {s.get('origin') or 'non précisée'}). Commandé {_qty(s.get('ordered'), unit)}"
+        + (f", préparé {_qty(s['prepared'], unit)}" if s.get("prepared") is not None else "")
+        + f", il manque {_qty(s.get('missing'), unit)}."
+        + (f" Sur ce manque, nous pouvons lui en attribuer {_qty(s['allocated'], unit)} pour le {s.get('allocatedDate')}." if s.get("allocated") else "")
+        + (
+            f" Ce qui manquera vraiment à sa livraison : {_qty(s['shortOnDelivery'], unit)} (c'est le chiffre de ta phrase d'ouverture, garde-le)."
+            if s.get("shortOnDelivery") is not None and s.get("shortOnDelivery") != s.get("missing")
+            else ""
+        ),
+        f"Raison de la rupture : {s['reason']}" if s.get("reason") else "Raison de la rupture : non renseignée (ne rien inventer).",
+        f"Prochain arrivage : {_qty(nxt['qty'], unit)} le {nxt['date']} ({nxt['supplierName']})." if nxt else "Prochain arrivage : aucun confirmé.",
+        "Options que tu peux proposer, dans cet ordre :",
+    ]
+    for n, opt in enumerate(c.get("options") or [], start=1):
+        detail = f" [optionCode={opt['code']}"
+        if opt.get("productId"):
+            detail += f", productId={opt['productId']}"
+        if opt.get("qty") is not None:
+            detail += f", quantité maximum {str(opt['qty']).replace('.', ',')}"
+        if opt.get("askFirst"):
+            detail += ", demander d'abord s'il accepte un remplacement"
+        lines.append(f"{n}. {opt['label']}{detail}]")
+    return "\n".join(lines)
+
+
+def _supplier_brief(c: dict) -> str:
+    sup, s, a = c["supplier"], c["shortage"], c.get("asks") or {}
+    unit = s["unit"]
+    po, draft = c.get("purchaseOrder"), c.get("draftPurchaseOrder")
+    lines = [
+        "# Fiche d'appel — FOURNISSEUR",
+        f"Tu appelles : {sup.get('contact') or 'le commercial'}{', ' + sup['role'] if sup.get('role') else ''}, chez {sup['name']} ({sup.get('city') or '?'}).",
+        *([f"À savoir : {sup['notes']}"] if sup.get("notes") else []),
+        (
+            # early call from the forecast (services/forecast.py): nothing is short yet, we order ahead
+            f"Produit : {s['shortName']}. Appel en avance : d'après nos commandes habituelles il nous en faudra {_qty(s.get('demand'), unit)} "
+            f"le {(c.get('forecast') or {}).get('firstShortDate', '?')}" + (f", à recevoir au plus tard le {a['neededBy']}" if a.get("neededBy") else "") + ". Aucun client n'est encore touché."
+            if c.get("trigger") == "forecast"
+            else f"Produit : {s['shortName']}. Nos clients en attendent {_qty(s.get('demand'), unit)} ; {s.get('clientsWaiting', 0)} client(s) à rappeler ensuite."
+        ),
+        f"Raison connue de la rupture : {s['reason']}" if s.get("reason") else "",
+    ]
+    if po:
+        lines.append(f"Commande déjà passée chez lui : numéro se terminant par {po['number'][-3:]}, {_qty(po['qty'], unit)} attendus le {po['expectedDate']}. À faire confirmer : quantité et date (heure si possible).")
+    if draft:
+        lines.append(f"Commande en brouillon, pas encore confirmée : {_qty(a.get('draftQty', draft['qty']), unit)}. À demander : peut-il les fournir, quand, à quel prix ?")
+    if a.get("extraQty"):
+        lines.append(f"En plus, il nous faudrait {_qty(a['extraQty'], unit)} : combien peut-il en livrer, quand, à quel prix ?")
+    lines.append(f"Prix habituel : {str(a.get('usualPrice')).replace('.', ',')} € par {UNITS.get(unit, unit)}. Prix maximum que tu peux accepter : {str(a.get('maxPrice')).replace('.', ',')} €.")
+    if sup.get("minOrderAmount"):
+        lines.append(f"Son minimum de commande : {sup['minOrderAmount']} € ; délai habituel : J+{sup.get('leadTimeDays', '?')}.")
+    return "\n".join(l for l in lines if l)
+
+
+def build_call_prompt(call: dict, company: str, today_fr: str) -> str:
+    """The whole system prompt of an outbound call. Stable for the call's duration (prompt cache friendly)."""
+    client = call["kind"] == "client"
+    who = (call.get("client") or {}) if client else {}
+    register = (
+        "TUTOIEMENT OBLIGATOIRE avec ce client, du premier au dernier mot : « tu », « te », « ta commande », « ton commercial ». "
+        "Jamais « vous », « votre », « vos »."
+        if who.get("register") == "tu"
+        else "Vouvoie ton interlocuteur."
+    )
+    parts = [
+        f"Tu es l'agent vocal de {company}. Tu passes un appel téléphonique sortant "
+        f"{'pour commander en avance, avant qu’une rupture arrive' if call.get('trigger') == 'forecast' else 'pour régler une rupture de stock'}. "
+        f"Tu parles français. Aujourd'hui : {today_fr}.",
+        HOW_TO_SPEAK.format(register=register),
+        CLIENT_RULES if client else SUPPLIER_RULES,
+        _client_brief(call) if client else _supplier_brief(call),
+        f"Ta phrase d'ouverture, déjà dite : « {call.get('opening', '')} »",
+    ]
+    return "\n\n".join(parts)

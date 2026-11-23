@@ -7,6 +7,7 @@ import { History } from "lucide-react";
 import { BadgeEuro, Tags } from "lucide-react";
 import { Scale } from "lucide-react";
 import { BookOpen } from "lucide-react";
+import { TrendingUp } from "lucide-react";
 
 export interface NavItem { to: string; label: string; icon: LucideIcon; keywords?: string }
 export interface NavGroup { label?: string; items: NavItem[] }
@@ -27,6 +28,7 @@ export const NAV: NavGroup[] = [
     items: [
       { to: "/products", label: "Produits", icon: Package, keywords: "catalogue article" },
       { to: "/stock", label: "Stocks", icon: Warehouse, keywords: "lots inventaire" },
+      { to: "/forecast", label: "Prévision", icon: TrendingUp, keywords: "prévision achats de 6 h feuille d'achats rupture anticipée habitués clients attendus" },
       { to: "/purchase-orders", label: "Achats", icon: Boxes, keywords: "commande fournisseur" },
       { to: "/suppliers", label: "Fournisseurs", icon: Building2, keywords: "fournisseur" },
     ],

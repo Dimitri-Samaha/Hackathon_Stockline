@@ -14,6 +14,8 @@ import httpx
 from app.config import settings
 from app.schemas import ChatMode
 
+from .call_prompt import build_call_prompt
+
 # The role line is filled per company: {company} from GET /api/meta, {trade} from meta.trade if the ERP has it,
 # else the first sentence of DATA_DIR/context/*entreprise*.md (see company_trade). Each team runs a different trade.
 ROLE = """Tu es l'assistant IA de l'ERP de {company}. {trade}.
@@ -51,10 +53,12 @@ COMMAND_RULES = """MODE COMMANDE VOCALE (un seul tour) — un commercial pilote 
 MODE_RULES = {"chat": CHAT_RULES, "voice": VOICE_RULES, "command": COMMAND_RULES}
 
 
-async def build_system_prompt(mode: ChatMode, actor_name: str | None = None) -> str:
+async def build_system_prompt(mode: ChatMode, actor_name: str | None = None, call: dict | None = None) -> str:
     meta = await get_meta()
     today = meta.get("today") or datetime.now(UTC).date().isoformat()
     company = meta.get("company") or "un grossiste alimentaire"
+    if call:  # outbound call: a short prompt built from the call brief only (agent/call_prompt.py)
+        return build_call_prompt(call, company, f"{french_date(today)} ({today})")
     trade = meta.get("trade") or company_trade()
     parts = [
         ROLE.format(company=company, trade=f"Activité : {trade}" if trade else "C'est un grossiste alimentaire"),

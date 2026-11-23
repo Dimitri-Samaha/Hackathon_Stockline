@@ -56,11 +56,20 @@ export interface CallBrief {
   shortage: {
     productId: string; name: string; shortName: string; unit: string; origin?: string; reason?: string;
     ordered?: number; prepared?: number; missing?: number; allocated?: number; allocatedDate?: string;
+    /** What is really missing on the delivery day (missing minus what we can still put on that truck): the figure of the opening line. */
+    shortOnDelivery?: number;
     nextArrival?: { qty: number; date: string; supplierName: string };
     demand?: number; freeNow?: number; confirmedIncoming?: number; gap?: number; clientsWaiting?: number;
   };
   options?: CallOption[];
-  asks?: { confirmQty?: number; confirmDate?: string; draftQty?: number; extraQty?: number; usualPrice: number; maxPrice: number };
+  asks?: { confirmQty?: number; confirmDate?: string; draftQty?: number; extraQty?: number; neededBy?: string; usualPrice: number; maxPrice: number };
+  /** "forecast": an early supplier call created by the forecast (POST /api/forecast/plan), before any shortage exists. */
+  trigger?: "forecast";
+  forecast?: {
+    firstShortDate: string; shortQty: number; knownQty: number; forecastQty: number; orderBy: string; coverUntil?: string;
+    status: string; statusLabel: string; valueAtRisk: number;
+    expectedClients: { clientId: string; name: string; date: string; expectedQty: number; usualQty: number; times: number; outOf: number }[];
+  };
   outcome?: Record<string, unknown> & { summary?: string };
   note?: string;
   createdAt: string;

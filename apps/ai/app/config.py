@@ -29,6 +29,7 @@ class LLMSettings:
     api_key: str
     base_url: str  # empty → the provider's public endpoint
     effort: str  # anthropic only: low | medium | high
+    call_model: str = ""  # model for outbound calls (short prompt, narrow dialogue); empty → same as `model`
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,8 @@ settings = Settings(
         api_key=env("LLM_API_KEY"),
         base_url=env("LLM_BASE_URL"),
         effort=env("LLM_EFFORT", "low"),
+        # Outbound calls run on a short prompt and a narrow dialogue: the fastest model is enough (measured in DECISIONS.md).
+        call_model=env("CALL_LLM_MODEL", "claude-haiku-5-5" if env("LLM_PROVIDER", "mock").lower() == "anthropic" else ""),
     ),
     stt=STTSettings(
         provider=env("STT_PROVIDER", "mock").lower(),

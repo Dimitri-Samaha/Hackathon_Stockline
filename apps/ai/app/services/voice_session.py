@@ -26,9 +26,11 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import TypeAdapter, ValidationError
 
-from app.agent import run_agent, sanitize_history
+from app.agent import build_system_prompt, run_agent, sanitize_history
 from app.agent.loop import ms_since
-from app.clients import STTUpdate, TTSClient, get_llm_client, get_stt_client, get_tts_client
+from app.agent.spoken import speakable
+from app.clients import LLMRequest, STTUpdate, TTSClient, get_llm_client, get_stt_client, get_tts_client
+from app.clients.factory import get_call_llm_client
 from app.config import settings
 from app.schemas import (
     AgentAudioEndMessage,
@@ -53,12 +55,19 @@ from app.schemas import (
     VoiceErrorMessage,
 )
 from app.schemas.base import WireModel
-from app.tools import all_tools
+from app.tools import ErpClient, all_tools, call_tools
+from app.tools.erp import enc
 
 from .utterance import Utterance
 from .vocabulary import stt_hint
 
 client_message = TypeAdapter(VoiceClientMessage)
+
+# Outbound calls (Le Régulateur): said at once when the model calls a tool before saying anything, so the other
+# party never waits in silence while the ERP is written. "" = no filler for that tool.
+OPEN_CALL_STATUSES = ("todo", "in_progress", "no_answer", "callback")
+FILLERS = {"resolve_call": "Très bien, je note.", "record_supplier_answer": "Parfait, je note.", "call_outcome": "D'accord.", "check_product": "Je regarde.", "add_to_order": "Je l'ajoute."}
+DEFAULT_FILLER = "Un instant, je regarde."
 
 
 @dataclass
@@ -66,6 +75,8 @@ class Conversation:
     id: str
     actor_name: str | None = None
     history: list[ChatMessage] = field(default_factory=list)
+    call_id: str | None = None  # outbound call (Le Régulateur): the brief below drives the prompt and the tools
+    call: dict | None = None
 
 
 # In memory: a reconnect with the same sessionId continues the conversation.
@@ -81,6 +92,7 @@ class VoiceConnection:
         self.recording: Utterance | None = None  # while the key is down
         self.turn: asyncio.Task | None = None
         self.warm_up: asyncio.Task | None = None
+        self.background: set[asyncio.Task] = set()  # fire-and-forget tasks (kept so they are not garbage-collected)
         self._send_lock = asyncio.Lock()
 
     # ── sending ──
@@ -128,9 +140,9 @@ class VoiceConnection:
             await self.open()  # no "start" yet: open a fresh conversation
 
         match msg:
-            case StartMessage(session_id=session_id, actor_name=actor_name):
+            case StartMessage(session_id=session_id, actor_name=actor_name, call_id=call_id):
                 await self.interrupt()
-                await self.open(session_id, actor_name)
+                await self.open(session_id, actor_name, call_id)
             case AudioStartMessage(mime=mime, hint=hint):
                 await self.interrupt()  # barge-in
                 self.recording = Utterance(get_stt_client(), mime, hint, on_partial=self.send_partial)
@@ -144,12 +156,13 @@ class VoiceConnection:
             case ResetMessage():
                 await self.interrupt()
                 self.conversation.history = []
-                await self.open(self.conversation.id)
+                call_id, self.conversation.call = self.conversation.call_id, None  # reload the brief, replay the opening
+                await self.open(self.conversation.id, None, call_id)
 
     async def send_partial(self, update: STTUpdate) -> None:
         await self.send(TranscriptMessage(text=update.text, final=False, stable=update.stable))
 
-    async def open(self, session_id: str | None = None, actor_name: str | None = None) -> None:
+    async def open(self, session_id: str | None = None, actor_name: str | None = None, call_id: str | None = None) -> None:
         conv = conversations.get(session_id or "") or Conversation(id=session_id or str(uuid.uuid4()))
         if actor_name:
             conv.actor_name = actor_name
@@ -160,6 +173,67 @@ class VoiceConnection:
         )
         # Fetch the company vocabulary for the STT now, not when the caller first speaks.
         self.warm_up = self.warm_up or asyncio.create_task(stt_hint(get_stt_client().name, None))
+        if call_id:
+            await self.load_call(conv, call_id)
+        if conv.call and not conv.history:
+            self.start_turn(opening=True)  # outbound call: the agent speaks first
+
+    async def load_call(self, conv: Conversation, call_id: str) -> None:
+        """Outbound call: fetch its brief from the ERP (who, why, the only options to offer, the opening sentence)."""
+        if conv.call_id == call_id and conv.call:
+            return  # reconnect during the same call: keep going
+        try:
+            call = await ErpClient("voice_agent", conv.actor_name).get(f"/api/calls/{enc(call_id)}")
+        except Exception as e:
+            await self.send(VoiceErrorMessage(message=f"Appel {call_id} introuvable : {e}"))
+            return
+        if call.get("status") not in OPEN_CALL_STATUSES:
+            await self.send(VoiceErrorMessage(message=f"L'appel {call_id} est déjà « {call.get('status')} » : choisissez-en un autre dans la file, ou relancez « make demo »."))
+            return
+        conv.call_id, conv.call, conv.history = call_id, call, []
+
+    async def prepare_call(self, conv: Conversation) -> None:
+        """While the opening sentence plays: mark the call in progress, and send the model a tiny request so the
+        connection is open and the call prompt is in the provider's cache when the other party answers."""
+        if not conv.call:
+            return
+        with suppress(Exception):
+            await ErpClient("voice_agent", conv.actor_name).post(f"/api/calls/{enc(conv.call['id'])}/outcome", {"status": "in_progress"})
+        with suppress(Exception):
+            system = await build_system_prompt("voice", conv.actor_name, call=conv.call)
+            request = LLMRequest(
+                system=system,
+                messages=[*conv.history, ChatMessage(role="user", content="Allô ?")],
+                tools=[t.info for t in call_tools(conv.call["kind"])],
+                max_tokens=16,
+            )
+            async for _ in get_call_llm_client().stream(request):
+                pass
+
+    async def run_opening(self, conv: Conversation) -> None:
+        """First turn of an outbound call: no model call, the brief's opening sentence goes straight to the TTS."""
+        call = conv.call or {}
+        who = call.get("client") or call.get("supplier") or {}
+        opening = call.get("opening") or "Bonjour."
+        speaker = Speaker(get_tts_client(), self.send, self.send_bytes)
+        try:
+            label = f"Appel sortant : {who.get('contact') or 'le correspondant'} ({who.get('name', '?')}) décroche"
+            await self.send(TranscriptMessage(text=label, final=True))  # opens the turn on the caller track
+            await self.send(AgentTextMessage(delta=opening))
+            conv.history = [
+                ChatMessage(role="user", content="(Appel sortant : ton interlocuteur vient de décrocher. « Allô ? »)"),
+                ChatMessage(role="assistant", content=opening),
+            ]
+            task = asyncio.create_task(self.prepare_call(conv))
+            self.background.add(task)
+            task.add_done_callback(self.background.discard)
+            speaker.push(opening + " ")
+            await speaker.finish()
+            # No timings on purpose: this is not an answer to the caller, it must not flatter the latency average.
+            await self.send(AgentDoneMessage(text=opening, timings=TurnTimings()))
+        except asyncio.CancelledError:
+            await speaker.stop()
+            raise
 
     def start_turn(self, **turn_input) -> None:
         self.turn = asyncio.create_task(self.run_turn(self.conversation, **turn_input))
@@ -182,7 +256,11 @@ class VoiceConnection:
         conv: Conversation,
         text: str | None = None,
         utterance: Utterance | None = None,  # spoken: already being transcribed since audio_start
+        opening: bool = False,  # outbound call: say the brief's opening sentence instead of answering
     ) -> None:
+        if opening:
+            await self.run_opening(conv)
+            return
         t0 = time.perf_counter()  # end of caller speech
         timings = TurnTimings()
         heard, spoken = "", ""
@@ -205,7 +283,22 @@ class VoiceConnection:
             working = [*conv.history, ChatMessage(role="user", content=heard)]
             speaker = Speaker(get_tts_client(), self.send, self.send_bytes)
             llm_start = time.perf_counter()
-            async for ev in run_agent(working, llm=get_llm_client(), tools=all_tools(), mode="voice", actor_name=conv.actor_name):
+            brief = conv.call  # outbound call: short prompt, few tools bound to the call, optionally a faster model
+            llm = get_call_llm_client() if brief else get_llm_client()
+            tools = call_tools(brief["kind"]) if brief else all_tools()
+
+            async def say_filler(tool_name: str) -> None:
+                """The model is about to write to the ERP before saying anything: fill the silence, once per turn."""
+                nonlocal spoken
+                filler = FILLERS.get(tool_name, DEFAULT_FILLER)
+                if not filler or spoken.strip():
+                    return
+                spoken += f"{filler} "
+                speaker.push(f"{filler} ")
+                await self.send(AgentTextMessage(delta=f"{filler} "))
+
+            extra = {"call": brief, "on_tool_start": say_filler} if brief else {}
+            async for ev in run_agent(working, llm=llm, tools=tools, mode="voice", actor_name=conv.actor_name, **extra):
                 match ev:
                     case TextEvent(delta=delta):
                         if timings.llm_first_token_ms is None:
@@ -216,6 +309,8 @@ class VoiceConnection:
                         speaker.push(delta)
                     case ToolCallEvent(call=call):
                         await self.send(AgentToolMessage(name=call.name, args=call.arguments))
+                        if brief:
+                            await say_filler(call.name)  # providers without LLMToolStart: the filler goes out here
                     case ToolResultEvent(name=name, ok=ok, ms=ms):
                         step_text = ""
                         await self.send(AgentToolMessage(name=name, ok=ok, ms=ms))
@@ -303,7 +398,10 @@ class Speaker:
         while (sentence := await self.sentences.get()) is not None:
             tts_start = time.perf_counter()
             try:
-                result = await self.tts.synthesize(sentence, settings.tts.voice or None)
+                said = speakable(sentence)  # digits, units, prices, times → words (agent/spoken.py)
+                if not said:
+                    continue
+                result = await self.tts.synthesize(said, settings.tts.voice or None)
                 # aclosing: on barge-in (cancellation) the provider's HTTP stream is closed right away
                 async with aclosing(result.chunks) as chunks:  # type: ignore[type-var]
                     async for chunk in chunks:

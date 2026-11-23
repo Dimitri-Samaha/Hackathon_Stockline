@@ -503,10 +503,16 @@ def _client_brief(s: Doc, i: Doc, n: int) -> Doc:
     profile = i["_profile"]
     next_in = s["incoming"][0] if s["incoming"] else None
     when = fr_date(i["deliveryDate"])
+    # What is really missing on the delivery day: what the client needs minus what we can still put on that truck.
+    on_time = i["allocated"] if i["allocated"] and (i.get("target") or "9999") <= i["deliveryDate"] else 0
+    short = round(i["need"] - on_time, 3)
+    tu = profile.get("register") == "tu"
+    first_name = ((profile.get("contacts") or [{}])[0].get("name") or "").split(" ")[0]
     opening = (
-        f"Bonjour, c'est {company}. Je vous appelle pour votre livraison "
+        f"Bonjour{' ' + first_name if tu and first_name else ''}, c'est {company}. "
+        f"{'Je t’appelle pour ta' if tu else 'Je vous appelle pour votre'} livraison "
         f"{'de ce matin' if i['deliveryDate'] == today() else 'de ' + when} : "
-        f"il nous manque {fr_qty(i['need'], s['unit'])} de {s['shortName']}."
+        f"il nous manque {fr_qty(short, s['unit'])} de {s['shortName']}."
     )
     others = [crud.products.rows[l["productId"]]["name"] for l in order["lines"] if l["id"] != i["lineId"] and l["productId"] in crud.products.rows]
     return {
@@ -522,7 +528,7 @@ def _client_brief(s: Doc, i: Doc, n: int) -> Doc:
         "shortage": compact({
             "productId": product["id"], "name": product["name"], "shortName": s["shortName"], "unit": s["unit"],
             "origin": product.get("origin"), "ordered": i["ordered"], "prepared": i.get("prepared"), "missing": i["need"],
-            "allocated": i["allocated"], "allocatedDate": i.get("target") if i["allocated"] else None, "reason": s["reason"],
+            "shortOnDelivery": short, "allocated": i["allocated"], "allocatedDate": i.get("target") if i["allocated"] else None, "reason": s["reason"],
             "nextArrival": compact({"qty": next_in["qty"], "date": next_in["expectedDate"], "supplierName": next_in["supplierName"]}) if next_in else None,
         }),  # fmt: skip
         "options": _options(s, i),
@@ -585,6 +591,9 @@ def _supplier_brief(s: Doc) -> Doc | None:
 
 def _call_order(c: Doc) -> tuple:
     """Queue order: supplier first, then clients whose truck has not left, then trucks on the road, then later days."""
+    if c.get("trigger") == "forecast":  # early calls from the forecast (services/forecast.py) come after today's shortage calls
+        f = c.get("forecast") or {}
+        return (4, f.get("orderBy") or "", "", -int(f.get("valueAtRisk") or 0), c["id"])
     if c["kind"] == "supplier":
         return (0, "", "", 0, c["id"])
     o = c["order"]
@@ -614,7 +623,7 @@ def _upsert_call(existing: Doc | None, brief: Doc) -> Doc:
 def _plan(ctx: Ctx, product_id: str) -> Doc | None:
     """(Re)build the calls of one product. Finished calls are never touched; open ones are refreshed in place."""
     s = _analyse(product_id)
-    existing = _calls_for(product_id)
+    existing = [c for c in _calls_for(product_id) if c.get("trigger") != "forecast"]  # early calls are managed by services/forecast.py
     if not s:
         for c in existing:
             if c["status"] in OPEN_CALL:
@@ -701,12 +710,18 @@ def _require_open(call: Doc, kind: str) -> None:
 def set_outcome(ctx: Ctx, id: str, input: Doc) -> Doc:
     """POST /api/calls/{id}/outcome — in_progress | no_answer | callback | escalated | todo (nothing written to orders)."""
     call = crud.calls.require(id)
+    entity, entity_id = ("supplier", call["supplier"]["id"]) if call["kind"] == "supplier" else ("client", call["client"]["id"])
     if call["status"] == "done":
-        raise conflict("call_closed", f"L'appel {id} est déjà terminé")
+        # The shortage is settled, but the other party asked for something else on the way out (a discount, a callback):
+        # the call stays done and the request is kept for the team.
+        if input["status"] not in ("callback", "escalated") or not input.get("note"):
+            raise conflict("call_closed", f"L'appel {id} est déjà terminé")
+        updated = crud.calls.put({**call, "followUp": input["note"], "updatedAt": now()})
+        log_event(ctx, "call.follow_up", entity, entity_id, f"Suite à donner après l'appel {call_summary(call)['who']} : {input['note']}")
+        return updated
     updated = crud.calls.put(compact({**call, "status": input["status"], "note": input.get("note") or call.get("note"), "updatedAt": now()}))
     who = call_summary(call)["who"]
     label = {"in_progress": "en cours", "no_answer": "sans réponse", "callback": "à rappeler", "escalated": "transmis à l'équipe", "todo": "à passer"}[input["status"]]
-    entity, entity_id = ("supplier", call["supplier"]["id"]) if call["kind"] == "supplier" else ("client", call["client"]["id"])
     log_event(ctx, "call.updated", entity, entity_id, f"Appel {who} : {label}" + (f" — {input['note']}" if input.get("note") else ""))
     return updated
 
@@ -770,7 +785,7 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
             "supplierId": supplier["id"],
             "expectedDate": input.get("extraDate") or when,
             "lines": [compact({"productId": product["id"], "qty": extra, "unitPrice": price})],
-            "note": f"Complément rupture, commandé par téléphone ({ctx.actor_name or 'agent vocal'})",
+            "note": f"{'Commande anticipée (prévision)' if call.get('trigger') == 'forecast' else 'Complément rupture'}, commandé par téléphone ({ctx.actor_name or 'agent vocal'})",
         }))  # fmt: skip
         if too_expensive:
             result["needsValidation"] = created["id"]
@@ -785,7 +800,7 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
     summary = " ; ".join(said)
     ev = supplier_events.create_supplier_event(ctx, supplier["id"], compact({
         "type": "call",
-        "title": f"Appel rupture : {product['name']}",
+        "title": f"Appel {'anticipé (prévision)' if call.get('trigger') == 'forecast' else 'rupture'} : {product['name']}",
         "description": f"{summary}." + (f" {input['note']}" if input.get("note") else ""),
         "channel": "phone",
         "purchaseOrderId": result.get("purchaseOrderId") or result.get("extraPurchaseOrderId") or result.get("needsValidation"),

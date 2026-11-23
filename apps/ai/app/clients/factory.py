@@ -5,6 +5,7 @@ To add a provider: write a class implementing LLMClient / STTClient / TTSClient 
 in a new file, then add a `case` below.
 """
 
+from dataclasses import replace
 from functools import cache
 
 from app.config import JevSettings, LLMSettings, STTSettings, TTSSettings, settings
@@ -103,6 +104,14 @@ def make_jev_client(cfg: JevSettings) -> JevClient | None:
 @cache
 def get_llm_client() -> LLMClient:
     return make_llm_client(settings.llm)
+
+
+@cache
+def get_call_llm_client() -> LLMClient:
+    """The model used during outbound calls: CALL_LLM_MODEL if set, else the main one."""
+    if not settings.llm.call_model or settings.llm.call_model == settings.llm.model:
+        return get_llm_client()
+    return make_llm_client(replace(settings.llm, model=settings.llm.call_model))
 
 
 @cache

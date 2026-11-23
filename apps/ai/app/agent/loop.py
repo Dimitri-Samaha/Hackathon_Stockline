@@ -16,9 +16,9 @@ import asyncio
 import json
 import time
 import traceback
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
-from app.clients import LLMClient, LLMRequest, LLMText, LLMToolCall, LLMUsage
+from app.clients import LLMClient, LLMRequest, LLMText, LLMToolCall, LLMToolStart, LLMUsage
 from app.config import settings
 from app.schemas import (
     ChatMessage,
@@ -47,14 +47,16 @@ async def run_agent(
     mode: ChatMode = "chat",  # command = single turn, act-first
     actor_name: str | None = None,
     max_steps: int | None = None,
+    call: dict | None = None,  # outbound call brief (Le Régulateur): short call prompt + call tools bound to its id
+    on_tool_start: Callable[[str], Awaitable[None]] | None = None,  # told as soon as the model starts writing a tool call
 ) -> AsyncIterator[ChatStreamEvent]:
     started = time.perf_counter()
     actor = "ai_chat" if mode == "chat" else "voice_agent"
-    ctx = ToolContext(erp=ErpClient(actor, actor_name), actor=actor)
+    ctx = ToolContext(erp=ErpClient(actor, actor_name), actor=actor, call_id=call["id"] if call else None)
     usage = Usage(input_tokens=0, output_tokens=0)
 
     try:
-        system = await build_system_prompt(mode, actor_name)
+        system = await (build_system_prompt(mode, actor_name, call=call) if call else build_system_prompt(mode, actor_name))
         request = LLMRequest(system=system, messages=messages, tools=[t.info for t in tools])
         said_something = False
 
@@ -69,6 +71,9 @@ async def run_agent(
                         shown = f" {delta}" if said_something and not text and not delta[:1].isspace() else delta
                         text += delta
                         yield TextEvent(delta=shown)
+                    case LLMToolStart(name=name):
+                        if on_tool_start:
+                            await on_tool_start(name)
                     case LLMToolCall(call=call):
                         calls.append(call)
                         yield ToolCallEvent(call=call)

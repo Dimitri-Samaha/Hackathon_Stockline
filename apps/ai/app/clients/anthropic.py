@@ -21,7 +21,7 @@ import httpx
 
 from app.schemas import ChatMessage, ToolCall
 
-from .base import LLMClient, LLMEvent, LLMRequest, LLMText, LLMToolCall, LLMUsage
+from .base import LLMClient, LLMEvent, LLMRequest, LLMText, LLMToolCall, LLMToolStart, LLMUsage
 from .http import ProviderError, http_client, parse_args, post_stream, sse_json
 
 CACHE = {"type": "ephemeral"}  # 5-minute prompt cache breakpoint (max 4 per request; we use 3)
@@ -75,6 +75,8 @@ class AnthropicLLM(LLMClient):
                     usage.update((ev.get("message") or {}).get("usage") or {})
                 case "content_block_start":
                     blocks[ev["index"]] = {**ev["content_block"], "_json": ""}
+                    if ev["content_block"].get("type") == "tool_use":
+                        yield LLMToolStart(ev["content_block"].get("name", ""))  # arguments still streaming
                 case "content_block_delta":
                     b, d = blocks.get(ev["index"]), ev["delta"]
                     if d["type"] == "text_delta":

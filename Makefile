@@ -32,6 +32,12 @@ reset: ## reload the ERP from the data pack (wipes your changes; works for Docke
 plan: ## Le Régulateur: build the call queue for every short product
 	@curl -fsS -X POST http://localhost:$(API_PORT)/api/shortages/plan -H 'x-actor: system' >/dev/null && echo "call queue ready → http://localhost:$(API_PORT)/api/calls?status=open"
 
+prevision: ## La prévision: add the early supplier calls to the call queue (purchase sheet: /api/forecast/purchase-sheet)
+	@curl -fsS -X POST http://localhost:$(API_PORT)/api/forecast/plan -H 'x-actor: system' >/dev/null && echo "early calls ready → http://localhost:$(API_PORT)/api/calls?status=open"
+
+smoke-prevision: ## La prévision end-to-end check against the running ERP (RESETS the data before and after)
+	@python3 apps/backend/tests/prevision_smoke.py http://localhost:$(API_PORT)
+
 demo: ## reset the data, then build the call queue (run before each demo)
 	@$(MAKE) -s reset && $(MAKE) -s plan
 

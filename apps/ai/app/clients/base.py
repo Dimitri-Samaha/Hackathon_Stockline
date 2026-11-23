@@ -40,6 +40,15 @@ class LLMToolCall:
 
 
 @dataclass
+class LLMToolStart:
+    """The model has STARTED writing a tool call (its arguments are still streaming). Optional: only providers
+    that can tell emit it. The voice session uses it to say a short waiting phrase one or two seconds earlier
+    than at LLMToolCall, which only comes once the arguments are complete."""
+
+    name: str
+
+
+@dataclass
 class LLMUsage:
     input_tokens: int | None = None  # Anthropic: uncached input only (total = input + cache_creation + cache_read)
     output_tokens: int | None = None
@@ -47,7 +56,7 @@ class LLMUsage:
     cache_read_input_tokens: int | None = None  # prompt cache hit (Anthropic), ~0.1x price
 
 
-LLMEvent = LLMText | LLMToolCall | LLMUsage
+LLMEvent = LLMText | LLMToolCall | LLMToolStart | LLMUsage
 
 
 class LLMClient(ABC):

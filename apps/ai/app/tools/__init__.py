@@ -7,17 +7,20 @@ The tools the model can call, grouped by domain. Each one wraps ERP API endpoint
     context.py   search_context, get_context, save_context
     history.py   get_client_history, log_client_event, get_supplier_history, log_supplier_event
     orders.py    create_draft_order, add_order_line, confirm_order, get_order
+    calls.py     resolve_call, record_supplier_answer, call_outcome (outbound calls only, see call_tools)
 
 A new file needs one more line: import it below so its @tool functions get registered.
 """
 
-from . import catalog, context, history, orders  # noqa: F401  (importing registers the tools)
+from . import calls, catalog, context, history, orders  # noqa: F401  (importing registers the tools)
+from .calls import CALL_TOOL_NAMES, call_tools
 from .erp import ErpClient
 from .registry import TOOLS, Tool, ToolContext, tool
 
 
 def all_tools() -> list[Tool]:
-    return list(TOOLS.values())
+    """The general tools (chat, inbound voice, commands). The outbound-call tools only exist during a call: call_tools()."""
+    return [t for t in TOOLS.values() if t.name not in CALL_TOOL_NAMES]
 
 
-__all__ = ["TOOLS", "ErpClient", "Tool", "ToolContext", "all_tools", "tool"]
+__all__ = ["TOOLS", "ErpClient", "Tool", "ToolContext", "all_tools", "call_tools", "tool"]

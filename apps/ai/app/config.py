@@ -67,6 +67,13 @@ class Settings:
     stt: STTSettings
     tts: TTSSettings
     jev: JevSettings  # optional decision model, used next to the LLM (clients/jev.py)
+    order_desk: bool = True  # a voice session opened with desk=true is an inbound order call (VOICE_DESK=0: always the general agent)
+    fiche_auto: bool = True  # every call is recorded and, once over, read to update the fiche of the client / supplier (FICHE_AUTO=0: off)
+    fiche_model: str = ""  # model that reads the call afterwards; empty → the call model (fast, off the voice path anyway)
+    fiche_idle_seconds: float = 45.0  # a call with no new turn for that long is considered over
+    coach: bool = True  # during a call a second agent reads each turn against the fiche and gives advice (COACH=0: off)
+    coach_to_agent: bool = True  # the advice is also whispered to the voice agent before its next turn (COACH_TO_AGENT=0: shown on the page only)
+    coach_model: str = ""  # model of the coach; empty → the call model (it must answer within a turn)
 
 
 settings = Settings(
@@ -102,4 +109,11 @@ settings = Settings(
         base_url=env("JEV_BASE_URL", "https://api.typesafe.ai").rstrip("/"),
         model=env("JEV_MODEL", "jev-latest"),
     ),
+    order_desk=env("VOICE_DESK", "1") != "0",
+    fiche_auto=env("FICHE_AUTO", "1") != "0",
+    fiche_model=env("FICHE_LLM_MODEL"),
+    fiche_idle_seconds=float(env("FICHE_IDLE_SECONDS", "45")),
+    coach=env("COACH", "1") != "0",
+    coach_to_agent=env("COACH_TO_AGENT", "1") != "0",
+    coach_model=env("COACH_LLM_MODEL"),
 )

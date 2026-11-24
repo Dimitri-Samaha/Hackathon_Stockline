@@ -49,14 +49,18 @@ async def run_agent(
     max_steps: int | None = None,
     call: dict | None = None,  # outbound call brief (Le Régulateur): short call prompt + call tools bound to its id
     on_tool_start: Callable[[str], Awaitable[None]] | None = None,  # told as soon as the model starts writing a tool call
+    intake: dict | None = None,  # inbound order call (la prise de commande): session state shared with tools/intake.py
 ) -> AsyncIterator[ChatStreamEvent]:
     started = time.perf_counter()
     actor = "ai_chat" if mode == "chat" else "voice_agent"
-    ctx = ToolContext(erp=ErpClient(actor, actor_name), actor=actor, call_id=call["id"] if call else None)
+    ctx = ToolContext(erp=ErpClient(actor, actor_name), actor=actor, call_id=call["id"] if call else None, intake=intake)
     usage = Usage(input_tokens=0, output_tokens=0)
 
     try:
-        system = await (build_system_prompt(mode, actor_name, call=call) if call else build_system_prompt(mode, actor_name))
+        if intake is not None:
+            system = await build_system_prompt(mode, actor_name, intake=intake)
+        else:
+            system = await (build_system_prompt(mode, actor_name, call=call) if call else build_system_prompt(mode, actor_name))
         request = LLMRequest(system=system, messages=messages, tools=[t.info for t in tools])
         said_something = False
 

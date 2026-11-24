@@ -16,6 +16,11 @@ On top of it:
        POST /api/calls/{id}/supplier-answer writes the purchase order;
     4. expected basket of a client for a day, and the regulars who have not ordered yet.
 
+Hours (same rule and same helpers as Le Régulateur, services/shortages.py): a supplier delivers by 04:30 and the first
+trucks leave at 05:30 unless the ERP says otherwise — an hour the supplier announced on the phone or written on the
+purchase order replaces 04:30, each route has its own departure time — and an arrival needs one hour on the dock
+before it can leave again. So a truck is served only by what was usable when it left; the rest waits for the next day.
+
 Backtest on three years of the data pack: scripts/prevision_backtest.py (results in PREVISION.md).
 Everything is derived from the ERP on each read (cached per data version); nothing is stored except the calls.
 """
@@ -34,7 +39,7 @@ from app.core.activity import Ctx, log_event, now, today
 from app.core.db import Doc, get_meta, per_data_version, transactional
 from app.core.errors import bad_request
 from app.core.utils import add_days, compact, fr_num, round2, round3
-from app.services import purchasing
+from app.services import purchasing, routing
 from app.services import shortages as rg
 from app.services.stock import line_qty
 
@@ -83,6 +88,21 @@ def _say(qty: float, unit: str) -> str:
     return rg.fr_qty(q, unit)
 
 
+@per_data_version
+def _truck_cache() -> dict[tuple[str, str], str]:
+    return {}
+
+
+def _truck(client_id: str, d: str) -> str:
+    """Date + hour at which this client's truck leaves on day `d`: his route's departure time, else the 05:30 default."""
+    cache = _truck_cache()
+    zone = (crud.clients.get(client_id) or {}).get("zone", "")
+    if (zone, d) not in cache:
+        route = routing.route_for(zone, d)
+        cache[(zone, d)] = rg.truck_key(d, route.get("departureTime") if route else None)
+    return cache[(zone, d)]
+
+
 def _lag_dates(d: str, t: str) -> list[str]:
     """The last LAGS same weekdays before `d` that are already known (on or before today)."""
     out: list[str] = []
@@ -106,7 +126,7 @@ def _index() -> Doc:
     ordered: dict[str, set[str]] = defaultdict(set)  # date → clients who ordered
     known: dict[str, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))  # future date → (client, product) → qty
     known_orders: dict[tuple[str, str], list[Doc]] = defaultdict(list)  # (date, client) → orders
-    shipping_today: dict[str, float] = defaultdict(float)  # product → qty leaving the warehouse today
+    shipping_today: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))  # product → truck (date + hour) → qty leaving today
     missing_today: dict[str, float] = defaultdict(float)  # product → qty short-picked on today's prepared orders
     for o in crud.orders.rows.values():
         status, d, cid = o["status"], o["deliveryDate"], o["clientId"]
@@ -122,7 +142,7 @@ def _index() -> Doc:
                 known[d][(cid, l["productId"])] += l["qty"]
         if d <= t and status in ("confirmed", "prepared"):
             for l in o["lines"]:
-                shipping_today[l["productId"]] += line_qty(l)
+                shipping_today[l["productId"]][_truck(cid, t)] += line_qty(l)
                 p = l.get("preparedQty") if status == "prepared" else None
                 if p is not None and p < l["qty"] * rg.SHORT_PICK_RATIO:
                     missing_today[l["productId"]] += l["qty"] - p
@@ -137,10 +157,14 @@ def _index() -> Doc:
             outstanding = round3(max(0, l["qty"] - l["receivedQty"]))
             if outstanding <= 0:
                 continue
+            expected = max(po.get("expectedDate") or t, t)
+            hour, is_default = rg.po_arrival(po)  # announced on the phone or written on the order, else 04:30
             row = compact({
                 "purchaseOrderId": po["id"], "number": po["number"], "lineId": l["id"], "supplierId": po["supplierId"],
                 "supplierName": supplier.get("name", "?"), "status": po["status"], "qty": outstanding, "unitPrice": l["unitPrice"],
-                "expectedDate": max(po.get("expectedDate") or t, t), "late": (po.get("expectedDate") or t) <= t or None,
+                "expectedDate": expected, "expectedTime": hour, "timeIsDefault": is_default or None,
+                "usableFrom": rg.usable_from(expected, hour),  # arrival + one hour on the dock
+                "late": (po.get("expectedDate") or t) <= t or None,
                 "note": po.get("note"),
             })  # fmt: skip
             (drafts if po["status"] == "draft" else incoming)[l["productId"]].append(row)
@@ -226,27 +250,46 @@ def _project(product: Doc) -> Doc:
         d = add_days(t, i)
         expired = sum(q for e, q in lots if e < d)
         lots = [(e, q) for e, q in lots if e >= d]
-        arrivals = sum(r["qty"] for r in incoming if r["expectedDate"] == d)
-        if arrivals:
-            lots = sorted([*lots, (add_days(d, shelf), arrivals)])
+        # The day's demand per truck departure (date + hour): [already ordered, expected].
+        trucks: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
         if i == 0:
-            known, forecast = ix["shippingToday"].get(pid, 0.0), 0.0
+            for key, q in ix["shippingToday"].get(pid, {}).items():
+                trucks[key][0] += q
         else:
-            known = sum(q for (cid, p), q in ix["known"].get(d, {}).items() if p == pid)
-            forecast = sum(q for (cid, p), q in exp[d]["lines"].items() if p == pid)
-        left = known + forecast
-        rest: list[tuple[str, float]] = []
-        for e, q in lots:  # FEFO: first expired, first out
-            take = min(q, left)
-            left -= take
-            if q - take > 1e-9:
-                rest.append((e, q - take))
-        lots = rest
-        days.append({
+            for (cid, p), q in ix["known"].get(d, {}).items():
+                if p == pid:
+                    trucks[_truck(cid, d)][0] += q
+            for (cid, p), q in exp[d]["lines"].items():
+                if p == pid:
+                    trucks[_truck(cid, d)][1] += q
+        known, forecast = sum(v[0] for v in trucks.values()), sum(v[1] for v in trucks.values())
+        # In the order of the clock: an arrival joins the stock when it can leave again (arrival + one hour on the dock),
+        # each truck takes what is there when it leaves. What arrives after a truck has left does not serve that truck.
+        first_truck = min(trucks) if trucks else None
+        events = [(r["usableFrom"], 0, r) for r in incoming if r["usableFrom"][:10] == d] + [(k, 1, v) for k, v in trucks.items()]
+        left = late_arrivals = 0.0
+        for key, kind, x in sorted(events, key=lambda e: (e[0], e[1])):
+            if kind == 0:
+                lots = sorted([*lots, (add_days(x["expectedDate"], shelf), x["qty"])])
+                if first_truck and key > first_truck:
+                    late_arrivals += x["qty"]
+                continue
+            need = x[0] + x[1]
+            rest: list[tuple[str, float]] = []
+            for e, q in lots:  # FEFO: first expired, first out
+                take = min(q, need)
+                need -= take
+                if q - take > 1e-9:
+                    rest.append((e, q - take))
+            lots = rest
+            left += need
+        arrivals = sum(r["qty"] for r in incoming if r["expectedDate"] == d)
+        days.append(compact({
             "date": d, "known": round3(known), "forecast": round3(forecast), "demand": round3(known + forecast),
-            "arrivals": round3(arrivals), "expired": round3(expired), "stockEnd": round3(sum(q for _, q in lots)),
+            "arrivals": round3(arrivals), "lateArrivals": round3(late_arrivals) or None,  # usable only after a truck had left
+            "expired": round3(expired), "stockEnd": round3(sum(q for _, q in lots)),
             "short": round3(left) if left > 1e-6 else 0,
-        })  # fmt: skip
+        }))  # fmt: skip
 
     arrival = add_days(t, lead)  # the earliest a purchase order sent now can arrive
     cover = _cover_days(product, lead, ix["receipts"].get(pid, set()))
@@ -291,7 +334,7 @@ def _project(product: Doc) -> Doc:
         "proposedQty": proposed, "purchasePrice": usual_price, "proposedAmount": round2(proposed * usual_price),
         "valueAtRisk": round2((need + late_qty) * product["price"]),
         "status": status, "statusLabel": STATUS_FR[status],
-        "reason": _reason(product, supplier, lead, on_hand, days, first, order_by, status, expected_clients, drafts),
+        "reason": _reason(product, supplier, lead, on_hand, days, first, order_by, status, expected_clients, drafts, incoming),
         "expectedClients": expected_clients,
     }  # fmt: skip
 
@@ -315,7 +358,7 @@ def _expected_clients(product_id: str, d: str) -> list[Doc]:
 
 
 def _reason(product: Doc, supplier: Doc, lead: int, on_hand: float, days: list[Doc], first: Doc | None,
-            order_by: str | None, status: str, expected_clients: list[Doc], drafts: list[Doc]) -> str:  # fmt: skip
+            order_by: str | None, status: str, expected_clients: list[Doc], drafts: list[Doc], incoming: list[Doc]) -> str:  # fmt: skip
     """One French sentence the buyer (and the jury) can read: why this line is on the sheet."""
     unit, name = product["unit"], rg.short_name(product)
     if not first:
@@ -344,6 +387,15 @@ def _reason(product: Doc, supplier: Doc, lead: int, on_hand: float, days: list[D
     else:
         demand += " (déjà commandés)"
     out = f"{', '.join(parts)} ; {demand} : il manquera {_say(first['short'], unit)} de {name}."
+    for r in incoming:  # an hour the supplier announced changes which trucks the arrival can serve: say it
+        ready = r["usableFrom"]
+        day = next((x for x in days if x["date"] == ready[:10]), None)
+        missed = bool(day and day.get("lateArrivals"))
+        if r.get("timeIsDefault") or r["expectedDate"] > add_days(t, 7) or (r["expectedDate"] > first["date"] and not missed):
+            continue
+        ready_fr = rg.fr_hour(ready[11:]) if ready[:10] == r["expectedDate"] else f"{rg.fr_date(ready[:10])} {rg.fr_hour(ready[11:])}"
+        out += (f" L'arrivage de {_say(r['qty'], unit)} est annoncé {rg.fr_date(r['expectedDate'])} à {rg.fr_hour(r['expectedTime'])} :"
+                f" chargeable à partir de {ready_fr}" + (", après le départ d'un camion." if missed else "."))  # fmt: skip
     sup = supplier.get("name", "le fournisseur")
     if status == "appeler":
         out += f" {sup} livre à J+{lead} : une commande passée aujourd'hui arrive {rg.fr_date(add_days(t, lead))}, trop tard. Il faut appeler."
@@ -433,7 +485,9 @@ def purchase_sheet() -> Doc:
         "today": t,
         "asOf": rg.business_time(),
         "company": get_meta().get("company"),
-        "method": f"Prévision = moyenne des {LAGS} derniers mêmes jours de semaine par client et par produit ; une commande déjà saisie remplace la prévision du client. Marge de sécurité {int(SAFETY * 100)} %.",
+        "method": f"Prévision = moyenne des {LAGS} derniers mêmes jours de semaine par client et par produit ; une commande déjà saisie remplace la prévision du client. Marge de sécurité {int(SAFETY * 100)} %. "
+                  f"Un arrivage sert un camion s'il est à quai au moins {rg.HANDLING_MINUTES // 60} h avant son départ : arrivée {rg.fr_hour(rg.DEFAULT_ARRIVAL)} et départ {rg.fr_hour(rg.DEFAULT_DEPARTURE)} par défaut, sinon l'heure annoncée par le fournisseur et l'heure de la tournée.",
+        "hours": {"defaultArrival": rg.DEFAULT_ARRIVAL, "defaultDeparture": rg.DEFAULT_DEPARTURE, "handlingMinutes": rg.HANDLING_MINUTES},
         "totals": {
             "lines": len(rows),
             "toCall": len([l for l in rows if l["status"] == "appeler"]),
@@ -618,6 +672,8 @@ def _call_brief(r: Doc) -> Doc | None:
             "draftQty": max(draft["qty"], qty) if draft and not sent else None,
             "extraQty": qty if (sent or not draft) else None,
             "neededBy": first["date"],
+            "latestArrival": rg.DEFAULT_ARRIVAL,  # on the dock by this hour to leave on that day's trucks (one hour of handling)
+            "truckLeaves": rg.DEFAULT_DEPARTURE,
             "usualPrice": usual,
             "maxPrice": round2(usual * rg.PRICE_TOLERANCE),
         }),  # fmt: skip

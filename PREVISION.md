@@ -61,6 +61,15 @@ commande fournisseur, l'alerte annonçait-elle la rupture du jour J ?
    pas encore commandé.
 4. **Panier habituel d'un client** pour un jour donné, pour répondre à « comme d'habitude ».
 
+**Les heures.** Même règle et mêmes fonctions que le Régulateur (`services/shortages.py`). Par défaut le fournisseur
+livre à 4 h 30 au plus tard et le premier camion part à 5 h 30 ; un arrivage reste une heure à quai avant de pouvoir
+repartir. Si le fournisseur annonce une autre heure pendant l'appel (`time` de `supplier-answer`, enregistrée dans
+`expectedTime`) ou si une heure est écrite sur la commande (« Livraison à 14 h »), c'est elle qui compte. La projection
+suit l'horloge : chaque camion (heure de sa tournée dans l'ERP, 5 h 30 sinon) est servi par ce qui est chargeable à son
+départ ; le reste attend le lendemain. Exemples vérifiés par `make smoke-prevision` : annoncé à 14 h, l'arrivage ne
+sert aucun camion du jour ; à 5 h 15 (chargeable à 6 h 15), il manque le camion de Paris de 5 h 30 mais sert ceux de
+6 h 45 et 7 h ; à 3 h, rien ne change.
+
 Statuts d'une ligne : `appeler` (la commande normale arrive trop tard), `commander` (date limite aujourd'hui),
 `a_prevoir` (date limite sous 2 jours), `en_rupture` (géré par la cellule rupture), `ok`.
 
@@ -79,7 +88,7 @@ Statuts d'une ligne : `appeler` (la commande normale arrive trop tard), `command
 
 ```bash
 make prevision         # ajoute les appels anticipés à la file (après make demo)
-make smoke-prevision   # test de bout en bout, 23 vérifications (REMET LES DONNÉES À ZÉRO avant et après)
+make smoke-prevision   # test de bout en bout, 28 vérifications (REMET LES DONNÉES À ZÉRO avant et après)
 ```
 
 ## 4. Pour l'agent vocal (B) et l'interface (C)

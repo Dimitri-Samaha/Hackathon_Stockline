@@ -34,6 +34,18 @@ async def stt(request: Request):
     return SttResponse(text=text, ms=ms_since(started))
 
 
+@router.get("/tts/voices")
+async def tts_voices():
+    """The voices the TTS provider offers on this account (ElevenLabs), French ones first; `current` = the one in use.
+    Try one with POST /tts {text, voice}, or pick it on the Voice page; keep it with TTS_VOICE in .env."""
+    tts = get_tts_client()
+    try:
+        voices = await tts.voices() if hasattr(tts, "voices") else []
+    except Exception as e:
+        return JSONResponse(ErrorResponse.of("tts_failed", str(e)), status_code=502)
+    return {"provider": tts.name, "current": getattr(tts, "voice", None), "model": getattr(tts, "model", None), "voices": voices}
+
+
 @router.post(
     "/tts",
     response_class=StreamingResponse,

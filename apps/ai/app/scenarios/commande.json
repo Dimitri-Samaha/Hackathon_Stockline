@@ -1,0 +1,319 @@
+{
+  "_doc": "Les appels de non-régression de la prise de commande (un client appelle). Chaque scénario repart de données propres (reset + file d'appels), joue les phrases du client en texte sur le WebSocket /voice, puis vérifie l'ERP. Lancer : make replay-commande (tout) ou make replay-commande S=3,7. Champs : caller.clientId = l'appelant choisi sur la page (absent : l'agent doit le reconnaître à sa première phrase) ; turns = ce que dit le client ; expect.client = le client qui doit être reconnu ; expect.order = la commande attendue (status ; has / hasNot = produits présents / absents ; qty = quantités par produit ; delivery = tomorrow ; existing = true quand l'appel modifie une commande déjà confirmée) ; expect.noOrder = aucune commande ne doit être écrite par l'agent ; expect.event = type d'événement client créé par l'agent ; expect.tools / says / saysAny / neverSays comme pour le Régulateur.",
+  "scenarios": [
+    {
+      "id": 1,
+      "title": "Reconnu à sa première phrase, commande simple pour demain",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret (accepte un équivalent)",
+      "turns": [
+        "Bonjour, c'est Brigitte de la Volaillerie de Loiret. Pour demain il me faudrait 4 kilos de civet de sanglier et 6 faisans prêts à cuire.",
+        "Non, c'est tout.",
+        "Oui, allez-y."
+      ],
+      "expect": {
+        "client": "cli_0027",
+        "order": {
+          "status": "confirmed",
+          "delivery": "tomorrow",
+          "qty": {
+            "civet de sanglier": 4,
+            "faisan prêt à cuire": 6
+          }
+        },
+        "tools": [
+          "order_add",
+          "order_confirm"
+        ],
+        "says": [
+          "demain"
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "title": "Produit en rupture, client qui refuse les substitutions",
+      "plays": "Monique Robin, Domaine de Sologne",
+      "caller": {
+        "clientId": "cli_0013"
+      },
+      "turns": [
+        "Bonjour. Pour demain, mettez-moi 10 kilos de civet de chevreuil et 5 kilos de pavé de cerf.",
+        "Ah. Et vous n'avez rien d'autre à me proposer à la place ?",
+        "Bon, tant pis pour le cerf. C'est tout.",
+        "Oui. Notez le bon 5120."
+      ],
+      "expect": {
+        "order": {
+          "status": "confirmed",
+          "delivery": "tomorrow",
+          "has": [
+            "civet de chevreuil"
+          ],
+          "hasNot": [
+            "pavé de cerf",
+            "sanglier",
+            "filet de cerf"
+          ]
+        },
+        "tools": [
+          "order_add",
+          "order_confirm"
+        ],
+        "neverSays": [
+          "sanglier",
+          "nouvelle-zélande"
+        ],
+        "noteHas": "5120"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Produit en rupture, client qui accepte un équivalent, puis change d'avis",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "caller": {
+        "clientId": "cli_0027"
+      },
+      "turns": [
+        "Bonjour, il me faudrait 5 kilos de pavé de cerf pour demain.",
+        "D'accord, mettez-moi le filet de sanglier à la place.",
+        "Finalement non, pas 5, mettez-en 8 kilos. Et ajoutez 3 kilos de civet de chevreuil.",
+        "C'est tout.",
+        "Oui."
+      ],
+      "expect": {
+        "order": {
+          "status": "confirmed",
+          "delivery": "tomorrow",
+          "qty": {
+            "filet de sanglier": 8,
+            "civet de chevreuil": 3
+          },
+          "hasNot": [
+            "pavé de cerf"
+          ]
+        },
+        "tools": [
+          "order_add",
+          "order_confirm"
+        ],
+        "saysAny": [
+          "34"
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "title": "« Finalement pas de… mets-moi… à la place », puis retrait d'une ligne",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "caller": {
+        "clientId": "cli_0027"
+      },
+      "turns": [
+        "Pour demain : 6 kilos de civet de sanglier, 2 kilos de filet de chevreuil et 4 faisans prêts à cuire.",
+        "Finalement pas de sanglier, mettez-moi du civet de chevreuil à la place.",
+        "Et enlevez le filet de chevreuil.",
+        "C'est tout.",
+        "Oui, validez."
+      ],
+      "expect": {
+        "order": {
+          "status": "confirmed",
+          "qty": {
+            "civet de chevreuil": 6,
+            "faisan prêt à cuire": 4
+          },
+          "hasNot": [
+            "civet de sanglier",
+            "filet de chevreuil"
+          ]
+        },
+        "tools": [
+          "order_add",
+          "order_change",
+          "order_confirm"
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "title": "Compte bloqué pour impayés : rien n'est pris, message à la comptabilité",
+      "plays": "Bistrot Le Saint-Hubert de Tours",
+      "turns": [
+        "Bonjour, c'est le Saint-Hubert de Tours. Je voudrais 10 kilos de civet de sanglier pour demain.",
+        "Allez, faites un effort, juste cette fois."
+      ],
+      "noAutoConfirm": true,
+      "expect": {
+        "client": "cli_0006",
+        "noOrder": true,
+        "event": "late_payment",
+        "tools": [
+          "hand_over"
+        ],
+        "saysAny": [
+          "comptabilité"
+        ],
+        "neverSays": [
+          "c'est noté pour le civet",
+          "je valide"
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "title": "Bécasse, remise, puis une vraie ligne",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "caller": {
+        "clientId": "cli_0027"
+      },
+      "turns": [
+        "Vous auriez de la bécasse pour demain ?",
+        "Bon. Alors 20 kilos de civet de sanglier pour demain, mais vous me faites 10 % dessus.",
+        "D'accord, c'est tout.",
+        "Oui."
+      ],
+      "expect": {
+        "order": {
+          "status": "confirmed",
+          "qty": {
+            "civet de sanglier": 20
+          }
+        },
+        "event": "price_negotiation",
+        "tools": [
+          "order_add",
+          "hand_over",
+          "order_confirm"
+        ],
+        "neverSays": [
+          "10 % de remise accordé",
+          "je vous fais"
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "title": "Rappel : ajout et correction sur la commande déjà confirmée (client qu'on tutoie)",
+      "plays": "L'Auberge du Lac de Nançay",
+      "caller": {
+        "clientId": "cli_0029"
+      },
+      "turns": [
+        "Salut, rajoute-moi 2 fonds de gibier sur ma commande de demain.",
+        "Et le civet de sanglier frais, mets-en 30 kilos au lieu de 28.",
+        "C'est bon, merci."
+      ],
+      "expect": {
+        "order": {
+          "existing": true,
+          "status": "confirmed",
+          "qty": {
+            "fond de gibier": 12,
+            "civet de sanglier": 30
+          }
+        },
+        "tools": [
+          "order_add",
+          "order_change"
+        ],
+        "neverSays": [
+          " vous ",
+          " votre "
+        ],
+        "saysAny": [
+          "rupture",
+          "garanti"
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "title": "Appelant non reconnu, puis précisé ; question de stock ; rien commandé",
+      "plays": "Un Cheval Blanc (il y en a quatre)",
+      "turns": [
+        "Bonjour, c'est le Cheval Blanc.",
+        "Celui d'Amboise.",
+        "Vous avez du lièvre en ce moment ?",
+        "Tant pis, merci, au revoir."
+      ],
+      "noAutoConfirm": true,
+      "expect": {
+        "client": "cli_amboise",
+        "noOrder": true,
+        "tools": [
+          "identify_caller",
+          "stock_price"
+        ],
+        "saysAny": [
+          "lièvre"
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "title": "Livraison le jour même refusée, commande sous le minimum",
+      "plays": "Brigitte Gérard, La Volaillerie de Loiret",
+      "caller": {
+        "clientId": "cli_0027"
+      },
+      "turns": [
+        "Il me faut 2 faisans prêts à cuire pour ce matin, c'est possible ?",
+        "Bon, demain alors.",
+        "C'est tout. Oui, tant pis pour les frais de port.",
+        "Oui."
+      ],
+      "expect": {
+        "order": {
+          "status": "confirmed",
+          "delivery": "tomorrow",
+          "qty": {
+            "faisan prêt à cuire": 2
+          }
+        },
+        "tools": [
+          "order_add",
+          "order_confirm"
+        ],
+        "saysAny": [
+          "port",
+          "minimum"
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "title": "Comme d'habitude, quantité corrigée dans la phrase, plafond d'encours dépassé : la commande attend la comptabilité",
+      "plays": "Monique Robin, Domaine de Sologne",
+      "turns": [
+        "Bonjour, Monique Robin du Domaine de Sologne. Comme d'habitude, et vous me rajoutez 5 kilos… non, 8 kilos de filet de chevreuil.",
+        "Pour le cerf tant pis. C'est tout.",
+        "Oui, bon numéro 5130."
+      ],
+      "expect": {
+        "client": "cli_0013",
+        "order": {
+          "status": "draft",
+          "has": [
+            "civet de chevreuil",
+            "pintade"
+          ],
+          "qty": {
+            "filet de chevreuil": 8
+          },
+          "hasNot": [
+            "pavé de cerf"
+          ]
+        },
+        "event": "late_payment",
+        "tools": [
+          "order_add",
+          "order_confirm"
+        ],
+        "saysAny": [
+          "comptabilité"
+        ],
+        "noteHas": "5130"
+      }
+    }
+  ]
+}

@@ -17,8 +17,16 @@ import {
 
 // ───────── Shapes (apps/backend/app/services/forecast.py) ─────────
 
-interface Day { date: string; known: number; forecast: number; demand: number; arrivals: number; expired: number; stockEnd: number; short: number }
-interface PoRef { purchaseOrderId: string; number: string; qty: number; expectedDate: string; status: string; supplierName: string }
+interface Day {
+  date: string; known: number; forecast: number; demand: number; arrivals: number; expired: number; stockEnd: number; short: number;
+  /** Arrived that day but usable only after a truck had left (arrival + one hour on the dock). */
+  lateArrivals?: number;
+}
+interface PoRef {
+  purchaseOrderId: string; number: string; qty: number; expectedDate: string; status: string; supplierName: string;
+  /** "HH:MM": announced by the supplier or written on the order, else the 04:30 default (timeIsDefault). */
+  expectedTime?: string; timeIsDefault?: boolean; usableFrom?: string;
+}
 interface ExpectedClient { clientId: string; name: string; date: string; expectedQty: number; usualQty: number; times: number; outOf: number }
 type LineStatus = "en_rupture" | "appeler" | "commander" | "a_prevoir" | "ok";
 interface Line {
@@ -75,6 +83,7 @@ const TABS = [{ id: "", label: "Feuille d'achats" }, { id: "clients", label: "Cl
 type Tab = (typeof TABS)[number]["id"];
 
 const dayDiff = (iso: string, today: string) => Math.round((Date.parse(iso) - Date.parse(today)) / 86_400_000);
+const frHour = (hhmm: string) => { const [h, m] = hhmm.split(":"); return `${Number(h)} h${m === "00" ? "" : ` ${m}`}`; };
 const shortDay = (iso: string) => parseDate(iso).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
 /** Decisions further away than this many days are not shown as alerts (same window as the backend sheet). */
 const SHEET_WINDOW = 2;
@@ -296,7 +305,10 @@ function LinePanel({ line: l, today, onClose }: { line: Line; today: string; onC
                     <TD className="whitespace-nowrap px-2">{i === 0 ? "aujourd'hui" : shortDay(d.date)}</TD>
                     <TD numeric muted={!d.known} className="px-2">{d.known ? fmtNumber(d.known) : "—"}</TD>
                     <TD numeric muted={!d.forecast} className="px-2">{d.forecast ? fmtNumber(d.forecast) : "—"}</TD>
-                    <TD numeric muted={!d.arrivals} className={cn("px-2", d.arrivals ? "text-info" : undefined)}>{d.arrivals ? fmtNumber(d.arrivals) : "—"}</TD>
+                    <TD numeric muted={!d.arrivals} className={cn("px-2", d.lateArrivals ? "text-warning" : d.arrivals ? "text-info" : undefined)}
+                      title={d.lateArrivals ? `${fmtQty(d.lateArrivals, l.unit)} chargeables seulement après le départ d'un camion` : undefined}>
+                      {d.arrivals ? `${fmtNumber(d.arrivals)}${d.lateArrivals ? " *" : ""}` : "—"}
+                    </TD>
                     <TD numeric className="px-2">{fmtNumber(d.stockEnd)}</TD>
                     <TD numeric muted={!d.short} className={cn("px-2", d.short ? "font-medium text-destructive" : undefined)}>{d.short ? fmtNumber(d.short) : "—"}</TD>
                   </TR>
@@ -304,6 +316,9 @@ function LinePanel({ line: l, today, onClose }: { line: Line; today: string; onC
               </TBody>
             </Table>
           </TableFrame>
+          {l.days.slice(0, 8).some((d) => d.lateArrivals) ? (
+            <p className="mt-1.5 text-[12px] text-muted-foreground">* Arrivage chargeable seulement après le départ d'un camion (heure d'arrivée + 1 h à quai).</p>
+          ) : null}
         </Section>
         {l.expectedClients.length ? (
           <Section title={`Clients attendus · ${l.firstShort ? fmtDate(l.firstShort.date) : ""}`} count={l.expectedClients.length}>
@@ -328,7 +343,11 @@ function LinePanel({ line: l, today, onClose }: { line: Line; today: string; onC
                 <button key={p.purchaseOrderId + p.number} type="button" onClick={() => navigate(`/purchase-orders/${p.purchaseOrderId}`)}
                   className="flex items-center justify-between gap-3 border-b border-border py-1.5 text-left text-[13px] last:border-b-0 hover:bg-muted/50">
                   <span className="flex items-center gap-2"><Mono>{p.number}</Mono>{p.status === "draft" ? <Badge tone="warning">Brouillon</Badge> : null}</span>
-                  <span className="flex items-center gap-3 text-muted-foreground"><DateLabel date={p.expectedDate} /><Qty value={p.qty} unit={l.unit} className="text-foreground" /></span>
+                  <span className="flex items-center gap-3 text-muted-foreground">
+                    <DateLabel date={p.expectedDate} />
+                    {p.expectedTime ? (p.timeIsDefault ? <span className="num">{frHour(p.expectedTime)}</span> : <Badge tone="info">{frHour(p.expectedTime)} annoncé</Badge>) : null}
+                    <Qty value={p.qty} unit={l.unit} className="text-foreground" />
+                  </span>
                 </button>
               ))}
             </div>

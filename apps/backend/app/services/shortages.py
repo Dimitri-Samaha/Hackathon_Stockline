@@ -25,6 +25,7 @@ from app.core.db import Doc, get_meta, transactional
 from app.core.errors import bad_request, conflict
 from app.core.utils import add_days, compact, fr_num, normalize, round2, round3
 from app.services import client_events, orders, pricing, purchasing, routing, supplier_events
+from app.services.fiche_store import learned_lines
 from app.services.stock import stock_levels
 
 SHORT_PICK_RATIO = 0.8  # a prepared line under 80 % of its ordered quantity was short-picked
@@ -119,7 +120,9 @@ def client_profile(client: Doc) -> Doc:
             how = lines
         elif e.get("kind") == "relationship":
             people = e.get("body") or ""
-    talk = normalize(" ".join(how) + " " + people)
+    # « tu » is between two people: only the first contact's own way of speaking counts (he is the one we phone),
+    # not the vendeuse's two lines below him.
+    talk = normalize(" ".join(how) + " " + people.split("\n- **")[0])
     register = "tu" if ("tutoie" in talk or "tutoyer" in talk) else "vous"
 
     contacts = [compact({"name": c.get("name"), "role": c.get("role"), "phone": c.get("phone")}) for c in client.get("contacts") or []]
@@ -137,6 +140,8 @@ def client_profile(client: Doc) -> Doc:
         "avoid": avoid,
         "howToTalk": how,
         "salesRep": client.get("salesRep"),
+        # what earlier calls taught us about him (fiche relation, services/fiche_store.py); absent until a call was analysed
+        **({"learned": learned} if (learned := learned_lines("client", client["id"])) else {}),
     }
 
 
@@ -160,6 +165,7 @@ def client_score(profile: Doc) -> tuple[int, list[str]]:
 
 # ───────── Hours: when an arrival can leave again ─────────
 
+HORIZON_DAYS = 1  # the Cellule rupture covers today's and tomorrow's deliveries: a client is called the day before at the latest
 DEFAULT_ARRIVAL = "04:30"  # suppliers deliver by 04:30 at the latest (data/context/02-journee-type.md)
 DEFAULT_DEPARTURE = "05:30"  # the first trucks leave at 05:30; each route has its own departureTime
 HANDLING_MINUTES = 60  # an arrival needs an hour on the dock (reception, weighing, dispatch) before it can leave again
@@ -365,9 +371,12 @@ def _analyse(product_id: str) -> Doc | None:
 
     items: list[Doc] = []
     picked = 0.0
+    horizon = add_days(t, HORIZON_DAYS)
     for o in crud.orders.rows.values():
         if o["status"] not in ("confirmed", "prepared") or o["deliveryDate"] < t:
             continue
+        if o["deliveryDate"] > horizon and o["id"] not in committed_orders:
+            continue  # further than tomorrow: La prévision handles it (services/forecast.py)
         for l in o["lines"]:
             if l["productId"] != product_id:
                 continue
@@ -393,7 +402,7 @@ def _analyse(product_id: str) -> Doc | None:
             })  # fmt: skip
 
     short_picked = [i for i in items if i["kind"] == "short_picked"]
-    if not short_picked and level["available"] >= -1e-6:
+    if not items or (not short_picked and level["available"] >= -1e-6):
         return None
 
     # Supply over time, to the hour: stock not yet picked today, then each purchase order from the moment it can leave
@@ -432,12 +441,13 @@ def _analyse(product_id: str) -> Doc | None:
     # later day): the same quantity can go on his next tour.
     for i in ranked:
         later = next((k for k, q in sorted(supply) if q > 0 and i.get("_key") and k > i["_key"]), None)
-        if i["kind"] != "unpicked" or i["allocated"] or not later:
+        rest = round3(i["need"] - i["allocated"])
+        if i["kind"] != "unpicked" or rest <= 0 or not later:
             continue
         slot = _backorder_slot(i["_client"], later, after_date=i["deliveryDate"])
         if slot and slot[1] not in keys:
             keys = sorted([*keys, slot[1]])
-        qty = worth(floor_qty(min(i["need"], room(slot[1])), product["unit"]), i["need"]) if slot else 0
+        qty = worth(floor_qty(min(rest, room(slot[1])), product["unit"]), rest) if slot else 0
         if qty:
             i["later"] = {"date": slot[0], "qty": qty}
             given.append((slot[1], qty))
@@ -532,18 +542,21 @@ def _options(s: Doc, i: Doc) -> list[Doc]:
                 "code": "backorder", "qty": alloc, "date": i["target"], "unitPrice": i["unitPrice"],
                 "label": f"{fr_qty(alloc, unit)} de {s['shortName']} livrés {fr_date(i['target'])}" + ("" if full else f" (sur les {fr_qty(need, unit)} manquants)"),
             })  # fmt: skip
-    elif 0 < alloc < need:
-        options.append({
-            "code": "partial", "qty": alloc, "date": i["deliveryDate"], "unitPrice": i["unitPrice"],
-            "label": f"{fr_qty(alloc, unit)} de {s['shortName']} au lieu de {fr_qty(need, unit)}, livrés {fr_date(i['deliveryDate'])}",
-        })  # fmt: skip
-    elif i.get("later"):  # the goods arrive after his truck has left: they go on his next tour
-        later = i["later"]
-        options.append({
-            "code": "backorder", "qty": later["qty"], "date": later["date"], "unitPrice": i["unitPrice"],
-            "label": f"{fr_qty(later['qty'], unit)} de {s['shortName']} livrés {fr_date(later['date'])}, la marchandise arrivant après le départ du camion {fr_date(i['deliveryDate'])}"
-            + ("" if later["qty"] >= need else f" (sur les {fr_qty(need, unit)} commandés)"),
-        })  # fmt: skip
+    else:
+        if 0 < alloc < need:
+            options.append({
+                "code": "partial", "qty": alloc, "date": i["deliveryDate"], "unitPrice": i["unitPrice"],
+                "label": f"{fr_qty(alloc, unit)} de {s['shortName']} au lieu de {fr_qty(need, unit)}, livrés {fr_date(i['deliveryDate'])}",
+            })  # fmt: skip
+        if i.get("later"):  # what we cannot put on his truck can go on a later tour, with an order he already has that day if any
+            later = i["later"]
+            joins = next((o for o in _upcoming_orders(i["clientId"], i["orderId"]) if o["deliveryDate"] == later["date"]), None)
+            options.append(compact({
+                "code": "backorder", "qty": later["qty"], "date": later["date"], "unitPrice": i["unitPrice"],
+                "withPartial": True if alloc > 0 else None, "joinsOrder": joins["number"] if joins else None,
+                "label": f"{'le reste, ' if alloc > 0 and later['qty'] >= need - alloc else ''}{fr_qty(later['qty'], unit)} de {s['shortName']}{' de plus' if 0 < alloc and later['qty'] < need - alloc else ''} livrés {fr_date(later['date'])}"
+                + (", avec sa commande déjà prévue ce jour-là" if joins else ""),
+            }))  # fmt: skip
 
     # A substitute only for clients who accept them, and only if it can still get on the truck.
     can_load = not (i["kind"] == "short_picked" and i.get("truckLeft"))
@@ -571,6 +584,24 @@ def _options(s: Doc, i: Doc) -> list[Doc]:
         if i["kind"] == "short_picked" else f"on retire le {s['shortName']} de la commande",
     })  # fmt: skip
     return options
+
+
+def _upcoming_orders(client_id: str, exclude_id: str | None = None) -> list[Doc]:
+    """The client's next orders (after today, not yet prepared), soonest first: where a remainder can be added."""
+    t = today()
+    rows = [
+        {"id": o["id"], "number": o["number"], "deliveryDate": o["deliveryDate"], "status": o["status"], "lineCount": len(o["lines"])}
+        for o in crud.orders.rows.values()
+        if o["clientId"] == client_id and o["id"] != exclude_id and o["status"] in ("draft", "confirmed") and o["deliveryDate"] > t
+    ]  # fmt: skip
+    return sorted(rows, key=lambda o: o["deliveryDate"])[:3]
+
+
+def _log_change(order_id: str, text: str) -> None:
+    """Keep on the order itself what a call changed (quantity, product, delivery date), for whoever opens it later."""
+    o = crud.orders.get(order_id)
+    if o:
+        orders._save({**o, "changes": [*(o.get("changes") or []), {"at": now(), "text": text[:1].upper() + text[1:]}]})
 
 
 def _allocation_reason(s: Doc, i: Doc, n: int) -> str:
@@ -601,11 +632,19 @@ def _client_brief(s: Doc, i: Doc, n: int) -> Doc:
     short = round(i["need"] - on_time, 3)
     tu = profile.get("register") == "tu"
     first_name = ((profile.get("contacts") or [{}])[0].get("name") or "").split(" ")[0]
+    day = "ce matin" if i["deliveryDate"] == today() else when
+    you = "t'" if tu else "vous "
+    if on_time > 0:
+        can = f"Nous pouvons {you}en livrer {fr_qty(on_time, s['unit'])}."
+    elif (i.get("prepared") or 0) >= 1:
+        can = f"Il y en a {fr_qty(i['prepared'], s['unit'])} dans {'ta' if tu else 'votre'} livraison."
+    else:
+        can = f"Nous ne pourrons pas {you}en livrer {day}."
     opening = (
         f"Bonjour{' ' + first_name if tu and first_name else ''}, c'est {company}. "
-        f"{'Je t’appelle pour ta' if tu else 'Je vous appelle pour votre'} livraison "
+        f"{'Je t’appelle au sujet de ta' if tu else 'Je vous appelle au sujet de votre'} commande "
         f"{'de ce matin' if i['deliveryDate'] == today() else 'de ' + when} : "
-        f"il nous manque {fr_qty(short, s['unit'])} de {s['shortName']}."
+        f"nous n'avons pas assez de {s['shortName']} pour {'te' if tu else 'vous'} livrer les {fr_qty(i['ordered'], s['unit'])}. {can}"
     )
     others = [crud.products.rows[l["productId"]]["name"] for l in order["lines"] if l["id"] != i["lineId"] and l["productId"] in crud.products.rows]
     return {
@@ -625,6 +664,7 @@ def _client_brief(s: Doc, i: Doc, n: int) -> Doc:
             "nextArrival": compact({"qty": next_in["qty"], "date": next_in["expectedDate"], "supplierName": next_in["supplierName"]}) if next_in else None,
         }),  # fmt: skip
         "options": _options(s, i),
+        "upcomingOrders": _upcoming_orders(i["clientId"], i["orderId"]),
         "score": i["score"],
         "allocationReason": _allocation_reason(s, i, n),
         "opening": opening,
@@ -661,6 +701,7 @@ def _supplier_brief(s: Doc) -> Doc | None:
             "id": supplier["id"], "name": supplier["name"], "city": supplier.get("city"), "contact": contact.get("name"),
             "role": contact.get("role"), "phone": contact.get("phone"), "leadTimeDays": supplier.get("leadTimeDays"),
             "minOrderAmount": supplier.get("minOrderAmount"), "notes": supplier.get("notes"),
+            "learned": learned_lines("supplier", supplier["id"]) or None,  # from earlier calls (fiche relation)
         }),  # fmt: skip
         "purchaseOrder": compact(sent) if sent else None,
         "draftPurchaseOrder": compact(draft) if draft else None,
@@ -966,13 +1007,27 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
     result: Doc = {"optionCode": code}
     extra = f" {input['note']}" if input.get("note") else ""
 
+    def later_delivery(q: float, date_: str) -> Doc:
+        """Put `q` on the client's delivery of `date_`: on the order he already has that day, else on a new confirmed one."""
+        joined = next((o for o in _upcoming_orders(client["id"], order["id"]) if o["deliveryDate"] == date_), None)
+        new_line = {"productId": product["id"], "qty": q, "unitPrice": line["unitPrice"], "note": f"Reliquat de {order['number']}"}
+        if joined:
+            orders.add_line(ctx, joined["id"], new_line)
+            target = crud.orders.require(joined["id"])
+        else:
+            target = orders.create_order(ctx, {
+                "clientId": client["id"], "deliveryDate": date_, "lines": [new_line],
+                "note": f"Reliquat de {order['number']} (rupture {product['name']})", "source": "voice_agent" if ctx.actor == "voice_agent" else "phone",
+            })  # fmt: skip
+            orders.confirm_order(ctx, target["id"])
+        pending.append((target["id"], f"{fr_qty(q, unit)} de {name} ajoutés : reliquat de {order['number']}, livraison déplacée de {fr_date(order['deliveryDate'])} à {fr_date(date_)}"))
+        return target
+
+    pending: list[tuple[str, str]] = []  # written on the orders once every other write of this call is done
+    change = ""
     if code == "backorder":
-        new = orders.create_order(ctx, {
-            "clientId": client["id"], "deliveryDate": option["date"],
-            "lines": [{"productId": product["id"], "qty": qty, "unitPrice": line["unitPrice"], "note": f"Reliquat de {order['number']}"}],
-            "note": f"Reliquat de {order['number']} (rupture {product['name']})", "source": "voice_agent" if ctx.actor == "voice_agent" else "phone",
-        })  # fmt: skip
-        orders.confirm_order(ctx, new["id"])
+        new = later_delivery(qty, option["date"])
+        change = f"{name} : {fr_qty(qty, unit)} reportés de {fr_date(order['deliveryDate'])} à {fr_date(option['date'])} ({new['number']})"
         if prepared:
             _patch_line(order, line["id"], {"note": f"Rupture : reliquat de {fr_qty(qty, unit)} livré {fr_date(option['date'])} ({new['number']})"})
         elif len(order["lines"]) == 1:  # not prepared yet: the line moves to the later delivery
@@ -988,6 +1043,13 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
             orders.update_line(ctx, order["id"], line["id"], {"qty": qty, "note": f"Rupture : {fr_qty(qty, unit)} au lieu de {fr_qty(line['qty'], unit)}, accord du client"})
         result.update({"qty": qty})
         summary = f"{fr_qty(qty, unit)} de {name} au lieu de {fr_qty(line['qty'], unit)}"
+        change = f"{name} : {fr_qty(qty, unit)} au lieu de {fr_qty(line['qty'], unit)}, accord du client"
+        rest = next((o for o in call["options"] if o["code"] == "backorder"), None) if input.get("restLater") else None
+        if rest:  # he takes what we have now, and the rest on a later delivery
+            new = later_delivery(rest["qty"], rest["date"])
+            result.update({"backorderOrderId": new["id"], "backorderNumber": new["number"], "restQty": rest["qty"], "date": rest["date"]})
+            summary += f" ; le reste, {fr_qty(rest['qty'], unit)}, livré {fr_date(rest['date'])} (commande {new['number']})"
+            change += f" ; le reste ({fr_qty(rest['qty'], unit)}) reporté à {fr_date(rest['date'])} ({new['number']})"
     elif code == "substitute":
         alt = crud.products.require(option["productId"])
         new_line = orders._build_line(client["id"], {"productId": alt["id"], "qty": qty, "unitPrice": option.get("unitPrice"),
@@ -1001,6 +1063,7 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
         orders._save({**current, "lines": [*lines, new_line]})
         result.update({"productId": alt["id"], "qty": qty, "unitPrice": new_line["unitPrice"]})
         summary = f"{name} remplacé par {fr_qty(qty, alt['unit'])} de {short_name(alt)} ({fr_num(new_line['unitPrice'])} €), accord du client"
+        change = f"{name} remplacé par {fr_qty(qty, alt['unit'])} de {short_name(alt)}, accord du client"
     else:  # remove
         if prepared:
             _patch_line(order, line["id"], {"note": "Rupture : non livré, déduit de la facture, client prévenu par téléphone"})
@@ -1009,7 +1072,10 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
         else:
             orders.delete_line(ctx, order["id"], line["id"])
         summary = f"{name} non livré, ligne déduite, client prévenu"
+        change = f"{name} retiré (rupture), client prévenu"
 
+    for order_id, text in [(order["id"], change), *pending]:
+        _log_change(order_id, text)
     resolution = f"Réglé par téléphone : {summary}.{extra}"
     resolved = _resolve_complaints(ctx, client["id"], order["id"], product["id"], resolution)
     if not resolved:

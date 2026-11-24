@@ -69,27 +69,86 @@ def _euros(m: re.Match) -> str:
     return out if cents == 0 else f"{out} {number_words(cents)}"
 
 
+def feminine(words: str) -> str:
+    """"un" → "une", "vingt et un" → "vingt et une" (before a feminine noun: une faisane, vingt et une pièces)."""
+    return words + "e" if words == "un" or words.endswith((" et un", "-un")) else words
+
+
 def _time(m: re.Match) -> str:
     hour, minutes = int(m[1]), int(m[2] or 0)
     if hour > 23 or minutes > 59:
         return m[0]
-    out = "midi" if hour == 12 and not minutes else "minuit" if hour == 0 and not minutes else f"{number_words(hour)} heure{'s' if hour >= 2 else ''}"
+    out = "midi" if hour == 12 and not minutes else "minuit" if hour == 0 and not minutes else f"{feminine(number_words(hour))} heure{'s' if hour >= 2 else ''}"
     return out if not minutes else f"{out} {number_words(minutes)}"
 
+
+_MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]  # fmt: skip
+
+
+def _day_month(day: int, month: int, original: str) -> str:
+    if not (1 <= day <= 31 and 1 <= month <= 12):
+        return original
+    return f"{'premier' if day == 1 else number_words(day)} {_MONTHS[month - 1]}"
+
+
+def _range(m: re.Match) -> str:
+    """"15-20 kg" → "quinze à vingt kilos"; "1,2-1,8 kg" → "un kilo deux cents à un kilo huit cents"."""
+    a, b, unit = m[1], m[2], m[3]
+    if unit == "kg" and ("," in a + b or "." in a + b):
+        say = lambda v: _kilos(re.match(r"(\d+)(?:[.,](\d+))?", v))  # noqa: E731
+        return f"{say(a)} à {say(b)}"
+    return f"{a} à {b} {unit}"  # the unit rules below finish the job
+
+
+def _measure(singular: str, plural: str):
+    def say(m: re.Match) -> str:
+        return f"{decimal_words(m[1], m[2])} {singular if m[1] in ('0', '1') and not m[2] else plural}"
+
+    return say
+
+
+# Nouns that take "une": the number before them is said in the feminine.
+_FEMININE = (
+    r"(?:faisanes?|pièces?|poules?|poulardes?|pintades?|cailles?|canettes?|selles?|gigues?|bêtes?|bouteilles?|terrines?|barquettes?|"
+    r"boîtes?|douzaines?|biches?|perdrix|palombes?|oies?|tranches?|livraisons?|commandes?|caisses?|lignes?|tournées?|semaines?|"
+    r"fois|poches?|épaules?|noix|bécasses?|minutes?)"
+)
+# Containers written without "de" on a label: "bocal 350 g" is said "bocal de trois cent cinquante grammes".
+_CONTAINERS = r"(bocal|bocaux|bouteilles?|pots?|sacs?|sachets?|seaux?|lobes?|barquettes?|boîtes?|terrines?|verrines?|poches?|marcassins?)"
 
 _RULES: list[tuple[re.Pattern, object]] = [
     # document numbers: say the last three digits only ("commande 534")
     (re.compile(r"\b(?:CMD|ACH|FAC)-\d{4}-\d*?(\d{1,3})\b"), lambda m: number_words(int(m[1]))),
     (re.compile(r"\b[a-z]{2,4}_\d{3,}\b"), ""),  # technical ids are never said
+    # dates: "2026-11-25", "24/11", "24/11/2026" → "vingt-cinq novembre" (the year is never said)
+    (re.compile(r"\b20\d{2}-(\d{2})-(\d{2})\b"), lambda m: _day_month(int(m[2]), int(m[1]), m[0])),
+    (re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(?:\d{4}|\d{2}))?\b"), lambda m: _day_month(int(m[1]), int(m[2]), m[0])),
+    # trade shorthand that is written but never said
+    (re.compile(r"\bJ\s?\+\s?1\b"), "le lendemain"),
+    (re.compile(r"\bJ\s?\+\s?(\d)\b"), lambda m: f"{number_words(int(m[1]))} jours après"),
+    (re.compile(r"(\w+)\s+PAC\b"), lambda m: f"{m[1]} {'prêts' if m[1][-1:] in 'sx' else 'prêt'} à cuire"),
+    (re.compile(r"\bPAC\b"), "prêt à cuire"),
+    (re.compile(r"\bHT\b"), "hors taxes"),
+    (re.compile(r"\bTTC\b"), "toutes taxes comprises"),
+    (re.compile(r"(?<![\w\d])[-−]\s?(\d+)(?:[.,](\d+))?\s?%"), lambda m: "moins " + decimal_words(m[1], m[2]) + " pour cent"),
+    (re.compile(r"\b(\d+)\+(?!\d)"), r"calibre \1 et plus"),
+    (re.compile(rf"\b{_CONTAINERS}\s+(?=\d)", re.I), r"\1 de "),
+    (re.compile(r"(\d+(?:[.,]\d+)?)\s?[-–]\s?(\d+(?:[.,]\d+)?)\s?(kg|g|cl|pièces?)\b"), _range),
     (re.compile(r"\b(\d{1,2})\s?(?:h|:)(?:\s?(\d{2}))?(?![\d€])\b"), _time),
     (re.compile(r"(\d+)(?:[.,](\d+))?\s?(?:kg|kilogrammes?|kilos?)\b"), _kilos),
+    (re.compile(r"(\d+)(?:[.,](\d+))?\s?(?:g|grammes?)\b"), _measure("gramme", "grammes")),
+    (re.compile(r"(\d+)(?:[.,](\d+))?\s?cl\b"), _measure("centilitre", "centilitres")),
+    (re.compile(r"(\d+)(?:[.,](\d+))?\s?ml\b"), _measure("millilitre", "millilitres")),
+    (re.compile(r"(\d+)(?:[.,](\d+))?\s?(?:L|litres?)\b"), _measure("litre", "litres")),
     (re.compile(r"(\d+)(?:[.,](\d{1,2}))?\s?(?:€|euros?\b)"), _euros),
     (re.compile(r"\s*/\s*kg\b"), " le kilo"),
+    (re.compile(r"\s*/\s*(?:pièce|pce|pc)\b"), " la pièce"),
     (re.compile(r"\bkg\b"), "kilo"),
     (re.compile(r"(\d+)(?:[.,](\d+))?\s?%"), lambda m: decimal_words(m[1], m[2]) + " pour cent"),
     (re.compile(r"\b1er\b"), "premier"),
     (re.compile(r"\bn°\s?"), "numéro "),
     (re.compile(r"\b0(\d)\b"), lambda m: "zéro " + number_words(int(m[1]))),  # phone numbers said in pairs
+    (re.compile(rf"(?<![\w,.])(\d{{1,6}})(\s+)(?={_FEMININE}\b)"), lambda m: feminine(number_words(int(m[1]))) + m[2]),
     (re.compile(r"(?<![\w,.])(\d{1,6})(?:[.,](\d+))?(?![\w€%])"), lambda m: decimal_words(m[1], m[2])),
     (re.compile(r"\s*/\s*(?=kg|kilo)"), " le "),
     (re.compile(r"\s+/\s+"), " ou "),
@@ -98,6 +157,7 @@ _RULES: list[tuple[re.Pattern, object]] = [
     (re.compile(r"[«»\"*_#`]"), ""),
     (re.compile(r"\s+[—–]\s+"), ", "),
     (re.compile(r"\s*&\s*"), " et "),
+    (re.compile(r"\bde (une?)\b"), r"d'\1"),  # "selle de un kilo deux cents" → "selle d'un kilo deux cents"
     (re.compile(r",\s*([.!?…:;,])"), r"\1"),
     (re.compile(r"\s{2,}"), " "),
 ]

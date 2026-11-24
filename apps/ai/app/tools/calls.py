@@ -31,6 +31,7 @@ async def resolve_call(
     option_code: Literal["backorder", "partial", "substitute", "remove"] = Field(description="Le optionCode de l'option choisie, tel qu'écrit dans la fiche"),
     qty: float | None = Field(None, description="Quantité voulue si elle est plus petite que celle de l'option (jamais plus grande)"),
     product_id: str | None = Field(None, description="Pour substitute : le productId du substitut choisi, tel qu'écrit dans la fiche"),
+    rest_later: bool = Field(False, description="Avec optionCode=partial : true si le client prend AUSSI le reste à la date de l'option backorder de la fiche"),
     note: str | None = Field(None, description="Ce que le client a ajouté et que l'équipe doit savoir : numéro de bon, demande de rappel, remarque"),
 ) -> dict:
     """
@@ -38,7 +39,7 @@ async def resolve_call(
     résout la réclamation ouverte et clôt l'appel. À appeler une seule fois, dès que le client a clairement choisi une option de la fiche.
     Renvoie « summary » : ce qui a été noté, à reprendre pour confirmer au client.
     """
-    body = {"optionCode": option_code, "qty": qty, "productId": product_id, "note": note}
+    body = {"optionCode": option_code, "qty": qty, "productId": product_id, "restLater": rest_later or None, "note": note}
     r = await ctx.erp.post(f"/api/calls/{_call_id(ctx)}/resolve", without_none(body))
     out = r["call"].get("outcome") or {}
     return without_none({

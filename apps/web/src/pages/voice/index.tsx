@@ -14,7 +14,9 @@ import { cn } from "@/lib/cn";
 import { Button, Dot, IconButton, Input, Kbd, Page, PageHeader, SECTION_LABEL, Spinner, Tabs } from "@/ui";
 import { useVoiceSession, type Activity, type Conn } from "@/features/assistant/useVoiceSession";
 import { CallBriefCard, callContact, callWho, isOpen, useCallBrief, useCallQueue } from "@/features/regulateur/calls";
+import { CallerCard, CallerPicker, SupplierCard, VoicePicker, useCallerBrief, useSupplierBrief } from "@/features/commande/caller";
 import { CommandMode } from "./command";
+import { CoachBand } from "@/features/fiche/coach";
 import { LiveActivity } from "./live-activity";
 import { MetricsBar } from "./metrics";
 import { LevelBars, Timeline } from "./timeline";
@@ -53,6 +55,16 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
   const queue = useCallQueue();
   const nextCall = callId ? (queue.data ?? []).find((c) => isOpen(c.status) && c.id !== callId) : undefined;
   const callOver = !!brief.data && !isOpen(brief.data.status);
+  // No call id = inbound order call (la prise de commande). /voice?client=cli_0013 says who is phoning; otherwise the agent
+  // recognises the caller from his first sentence and tells the page ("caller" message). ?agent=general: the kit's general agent.
+  const [pickedClient] = useState(() => new URLSearchParams(location.search).get("client"));
+  const [general] = useState(() => new URLSearchParams(location.search).get("agent") === "general");
+  const desk = !callId && !general;
+  // /voice?from=0613655806: the calling number, like a real line's caller ID — the ERP says whose it is (client or supplier).
+  const [pickedNumber] = useState(() => new URLSearchParams(location.search).get("from"));
+  const callerId = desk ? (v.caller?.clientId ?? pickedClient) : null;
+  const caller = useCallerBrief(callerId, v.caller?.contact, v.caller?.number);
+  const supplier = useSupplierBrief(desk || callId ? v.caller?.supplierId : null, v.caller?.contact, v.caller?.number);
 
   // Space = push-to-talk (outside text fields), Esc = stop playback.
   useEffect(() => {
@@ -110,6 +122,7 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
                 <Provider k="tts" v={v.providers.tts} />
               </div>
             ) : null}
+            <VoicePicker />
             {v.activity === "speaking" ? <Button size="sm" variant="ghost" icon={VolumeX} kbd="Échap" onClick={v.stopPlayback}>Couper</Button> : null}
             {callId ? (
               <>
@@ -130,6 +143,12 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
         <section className="flex min-w-0 flex-1 flex-col">
           <MetricsBar turns={v.turns} />
           <Timeline turns={v.turns} activity={v.activity} level={v.level} />
+          {callId || desk ? (
+            <CoachBand
+              type={callId ? brief.data?.kind : v.caller?.supplierId ? "supplier" : callerId ? "client" : undefined}
+              id={callId ? (brief.data?.kind === "supplier" ? brief.data?.supplier?.id : brief.data?.client?.id) : (v.caller?.supplierId ?? callerId ?? undefined)}
+            />
+          ) : null}
 
           {v.mic === "denied" || v.mic === "unsupported" ? (
             <div className="flex shrink-0 items-center gap-2 border-t border-border bg-warning/[.08] px-5 py-2 text-[12px]">
@@ -168,7 +187,25 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
             </form>
           </div>
         </section>
-        <aside className={cn("flex shrink-0 flex-col border-l border-border bg-card", callId ? "w-[320px] xl:w-[380px] 2xl:w-[420px]" : "w-[280px] xl:w-[320px] 2xl:w-[380px]")}>
+        <aside className={cn("flex shrink-0 flex-col border-l border-border bg-card", callId || desk ? "w-[320px] xl:w-[380px] 2xl:w-[420px]" : "w-[280px] xl:w-[320px] 2xl:w-[380px]")}>
+          {desk ? (
+            <div className="flex max-h-[62%] shrink-0 flex-col border-b border-border">
+              <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4">
+                <span className={SECTION_LABEL}>Qui appelle ?</span>
+                <span className="ml-auto truncate text-[11.5px] text-muted-foreground">
+                  {v.caller?.number ? "reconnu à son numéro" : v.caller && !pickedClient ? "reconnu à la voix" : pickedNumber ? "numéro inconnu" : "appel entrant"}
+                </span>
+              </div>
+              <div className="shrink-0 border-b border-border px-4 py-2.5"><CallerPicker number={pickedNumber} clientId={pickedClient} /></div>
+              <div className="min-h-0 overflow-y-auto px-4 py-3">
+                {supplier.data ? <SupplierCard brief={supplier.data} />
+                  : caller.data ? <CallerCard brief={caller.data} orderId={v.caller?.orderId} />
+                  : <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+                      {callerId || v.caller?.supplierId ? "Chargement de la fiche…" : "Choisissez qui vous jouez, ou parlez directement : l'agent reconnaît l'appelant à sa première phrase (« c'est Monique du Domaine de Sologne »)."}
+                    </p>}
+              </div>
+            </div>
+          ) : null}
           {callId ? (
             <div className="flex max-h-[58%] shrink-0 flex-col border-b border-border">
               <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4">

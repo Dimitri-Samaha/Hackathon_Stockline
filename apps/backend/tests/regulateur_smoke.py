@@ -86,6 +86,25 @@ check("freed stock serves the next client: his call is cancelled", nancay["statu
 status, res = call("POST", f"/api/calls/{calls['Les Jardins et Bois de Sologne']['id']}/supplier-answer", {"confirmedQty": 0, "note": "Saison terminée."})
 check("supplier with nothing to sell: call closed, no purchase order sent", status == 200 and "purchaseOrderId" not in res["call"]["outcome"], res)
 
+# ── A part now, the rest on a later delivery; the change is written on the order itself.
+call("POST", "/api/admin/reset")
+call("POST", "/api/shortages/plan")
+calls = by_name()
+AUB = chr(76) + chr(39) + "Auberge du Lac de Nançay"
+call("POST", f"/api/calls/{calls[sup['supplier']['name']]['id']}/supplier-answer", {"confirmedQty": 50, "date": "2026-11-25", "extraQty": 40, "extraDate": "2026-11-26", "price": 25})
+aub = call("GET", f"/api/calls/{calls[AUB]['id']}")[1]
+codes = [o["code"] for o in aub["options"]]
+rest = next((o for o in aub["options"] if o["code"] == "backorder"), {})
+check("opening says why we call and what we can still deliver", "nous n'avons pas assez de" in aub["opening"] and "en livrer" in aub["opening"], aub["opening"])
+check("a part tomorrow and the rest on a later tour are both offered", codes[:2] == ["partial", "backorder"] and rest.get("withPartial") and rest["date"] > "2026-11-25", aub["options"])
+status, res = call("POST", f"/api/calls/{aub['id']}/resolve", {"optionCode": "partial", "restLater": True})
+out = res["call"]["outcome"] if status == 200 else {}
+kept = next((l for l in res["order"]["lines"] if l["productId"] == PAVE), {}) if status == 200 else {}
+check("partial + rest later: the line is reduced and the rest is ordered for the later date", status == 200 and kept.get("qty") == aub["options"][0]["qty"] and out.get("restQty") == rest.get("qty") and bool(out.get("backorderOrderId")), out)
+check("the order shows what the call changed", bool(res.get("order", {}).get("changes")) and "au lieu de" in res["order"]["changes"][-1]["text"], res.get("order", {}).get("changes"))
+moved = call("GET", f"/api/orders/{out.get('backorderOrderId')}")[1] if out.get("backorderOrderId") else {}
+check("the later order says where the quantity comes from", any("livraison déplacée" in c["text"] for c in moved.get("changes") or []), moved.get("changes"))
+
 # ── Hours: suppliers deliver by 04:30 and trucks leave from 05:30 by default; an arrival needs one hour on the dock.
 call("POST", "/api/admin/reset")
 call("POST", "/api/shortages/plan")

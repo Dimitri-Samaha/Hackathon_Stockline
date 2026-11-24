@@ -7,6 +7,7 @@ import { UNIT_LABEL } from "@/lib/format";
 import { useContextFor, usePurchaseOrdersPage, useSupplier } from "@/lib/queries";
 import { ContextSummary, EntityContext } from "@/pages/context/shared";
 import { useUrlState } from "@/lib/url-state";
+import { FicheTab } from "@/features/fiche/fiche";
 import { TagEditor } from "@/ui/tags";
 import { GroupsStrip } from "@/pages/history/timeline";
 import { RecentHistory, SupplierHistoryTab, SupplierNewEventPanel } from "@/pages/history/entity-history";
@@ -52,10 +53,11 @@ function SupplierView({ s }: { s: SupplierDetail }) {
         }
         tabs={
           <Tabs
-            value={tab as "overview" | "history" | "context"}
+            value={tab as "overview" | "fiche" | "history" | "context"}
             onChange={setTab}
             items={[
               { id: "overview", label: "Vue d'ensemble" },
+              { id: "fiche", label: "Fiche relation" },
               { id: "history", label: s.eventStats.open ? <>Historique <Dot tone="warning" /></> : "Historique", count: s.eventStats.total },
               { id: "context", label: "Contexte", count: ctx?.entries.length },
             ]}
@@ -73,7 +75,7 @@ function SupplierView({ s }: { s: SupplierDetail }) {
       />
       <PageBody flush>
         <GroupsStrip><TagEditor scope="supplier" value={s.tags} entityId={s.id} /></GroupsStrip>
-        {tab === "history" ? <SupplierHistoryTab s={s} /> : tab === "context" ? (
+        {tab === "fiche" ? <FicheTab type="supplier" id={s.id} /> : tab === "history" ? <SupplierHistoryTab s={s} /> : tab === "context" ? (
           <EntityContext scope="supplier" id={s.id} label={s.name} layout="tab" newOpen={!!newCtx} onNewClose={() => setNewCtx("")} />
         ) : <>
         <StatGrid className="md:grid-cols-5">

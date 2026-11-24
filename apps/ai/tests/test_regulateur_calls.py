@@ -190,7 +190,7 @@ async def test_outbound_call_opening_then_resolution(session):
     conn.ws.sent.clear()
     await conn.run_turn(conv, text="D'accord pour demain.")
     texts = "".join(m["delta"] for m in conn.ws.sent if m["type"] == "agent_text")
-    assert texts.startswith("Très bien, je note. ")  # the filler, said before the ERP write
+    assert texts.startswith("Très bien. ")  # the filler, said before the ERP write
     assert "19,5 kg livrés demain" in texts
     request = llm.requests[0]
     assert "Fiche d'appel — CLIENT" in request.system and len(request.system) < 9000
@@ -207,7 +207,7 @@ async def test_filler_is_said_when_the_tool_call_starts_and_only_once(session):
     await conn.run_turn(conv, text="D'accord pour demain.")
     kinds = [m["type"] for m in conn.ws.sent]
     texts = "".join(m["delta"] for m in conn.ws.sent if m["type"] == "agent_text")
-    assert texts.count("Très bien, je note.") == 1 and texts.startswith("Très bien, je note. ")
+    assert texts.count("Très bien.") == 1 and texts.startswith("Très bien. ")
     assert kinds.index("agent_text") < kinds.index("agent_tool")  # the caller hears something before the ERP is written
 
 

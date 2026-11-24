@@ -7,6 +7,7 @@ AI service entry point: HTTP routes + WS /voice on the same port (AI_PORT, defau
 API docs: http://localhost:4100/docs — the contract (all events and WS messages) is in /openapi.json.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -21,6 +22,7 @@ from app.clients import ConfigError, get_llm_client, get_stt_client, get_tts_cli
 from app.clients.http import http_client
 from app.config import settings
 from app.routers import routers
+from app.services.fiche_analyst import catch_up
 from app.tools.erp import close_erp_http
 from app.schemas import ChatStreamEvent, CommandRequest, CommandStreamEvent, ErrorResponse, VoiceClientMessage, VoiceServerMessage
 
@@ -33,7 +35,11 @@ async def lifespan(_app: FastAPI):
         raise SystemExit(f"[ai] configuration error: {e}\n     see apps/ai/README.md and .env.example") from None
     print(f"[ai] http://localhost:{settings.port}  (WS /voice, docs /docs)")
     print(f"[ai] llm={llm.provider}:{llm.model}  stt={stt.name}  tts={tts.name}  erp={settings.erp_api_url}", flush=True)
+    # Fiche relation: analyse the calls a restart (or a dev reload) left recorded but not read yet.
+    sweep = asyncio.create_task(catch_up()) if settings.fiche_auto and llm.provider != "mock" else None
     yield
+    if sweep:
+        sweep.cancel()
     await http_client().aclose()
     await close_erp_http()
 

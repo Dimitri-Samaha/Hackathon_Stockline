@@ -27,7 +27,7 @@ DEFAULT_MODELS = {"openai": "gpt-4.1-mini", "anthropic": "claude-sonnet-5-5", "g
 DEFAULT_STT_MODELS = {"openai": "gpt-4o-mini-transcribe", "deepgram": "nova-3", "soniox": "stt-rt-v6", "gradium": "default"}
 DEFAULT_TTS = {  # provider → (model, voice)
     "openai": ("gpt-4o-mini-tts", "alloy"),
-    "elevenlabs": ("eleven_flash_v2_5", "JBFqnCBsd6RMkjVDRZzb"),  # premade multilingual voice
+    "elevenlabs": ("eleven_flash_v2_5", "OOiDJrD1goukqfTpiySr"),  # the house's French voice; falls back to a premade one (clients/elevenlabs.py)
     "gradium": ("default", "F7Iib4MAyHIRed0x"),  # Armand, flagship fr-FR voice
 }
 
@@ -112,6 +112,26 @@ def get_call_llm_client() -> LLMClient:
     if not settings.llm.call_model or settings.llm.call_model == settings.llm.model:
         return get_llm_client()
     return make_llm_client(replace(settings.llm, model=settings.llm.call_model))
+
+
+@cache
+def get_fiche_llm_client() -> LLMClient:
+    """The model that reads a finished call to update the fiche relation: FICHE_LLM_MODEL if set, else the call model."""
+    if not settings.fiche_model:
+        return get_call_llm_client()
+    if settings.fiche_model == settings.llm.model:
+        return get_llm_client()
+    return make_llm_client(replace(settings.llm, model=settings.fiche_model))
+
+
+@cache
+def get_coach_llm_client() -> LLMClient:
+    """The model of the live coach (services/coach.py): COACH_LLM_MODEL if set, else the call model."""
+    if not settings.coach_model:
+        return get_call_llm_client()
+    if settings.coach_model == settings.llm.model:
+        return get_llm_client()
+    return make_llm_client(replace(settings.llm, model=settings.coach_model))
 
 
 @cache

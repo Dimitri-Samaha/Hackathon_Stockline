@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { ShoppingCart } from "lucide-react";
 import { useOrdersPage } from "@/lib/queries";
 import { useUrlState } from "@/lib/url-state";
-import { Select } from "@/ui";
+import { Badge, Select } from "@/ui";
 import { DocumentListPage, useDocListFilters, type DocRow } from "@/features/document/list";
 import { SOURCE_OPTIONS, SourceLabel } from "./source";
 
@@ -26,7 +26,9 @@ export default function OrdersPage() {
   const { data, isLoading, isError, refetch } = useOrdersPage({ ...f.params, clientId: f.partner || undefined, source: source || undefined });
   const rows = useMemo<DocRow[] | undefined>(() => data?.items.map((o) => ({
     id: o.id, number: o.number, partnerName: o.clientName, date: o.deliveryDate, lineCount: o.lineCount, totalHt: o.totalHt, status: o.status,
-    partnerExtra: o.source === "voice_agent" ? <SourceLabel source={o.source} /> : undefined,
+    partnerExtra: o.changes?.length || o.source === "voice_agent" ? (
+      <>{o.source === "voice_agent" ? <SourceLabel source={o.source} /> : null}{o.changes?.length ? <Badge tone="warning">Modifiée</Badge> : null}</>
+    ) : undefined,
   })), [data]);
 
   return (

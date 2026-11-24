@@ -44,6 +44,15 @@ demo: ## reset the data, then build the call queue (run before each demo)
 replay: ## Le Régulateur: replay the 10 test calls in text and check the ERP (RESETS the data). One or more: make replay S="3 7"
 	@if $(COMPOSE) ps --status running ai 2>/dev/null | grep -q ai; then $(COMPOSE) exec -T ai python -m app.replay $(S); else cd apps/ai && uv run python -m app.replay $(S); fi
 
+replay-commande: ## La prise de commande: replay the 10 inbound test calls in text and check the ERP (RESETS the data). One or more: make replay-commande S="3 7"
+	@if $(COMPOSE) ps --status running ai 2>/dev/null | grep -q ai; then $(COMPOSE) exec -T ai python -m app.replay_commande $(S); else cd apps/ai && uv run python -m app.replay_commande $(S); fi
+
+smoke-commande: ## La prise de commande: end-to-end check of the order desk's rules in the ERP (RESETS the data before and after)
+	@python3 apps/backend/tests/intake_smoke.py http://localhost:$(API_PORT)
+
+smoke-fiches: ## La fiche relation: records a call, applies checked operations, verifies the fiche (RESETS the data before and after)
+	@python3 apps/backend/tests/fiches_smoke.py http://localhost:$(API_PORT)
+
 smoke: ## Le Régulateur end-to-end check against the running ERP (RESETS the data before and after)
 	@python3 apps/backend/tests/regulateur_smoke.py http://localhost:$(API_PORT)
 
@@ -79,4 +88,4 @@ test: ## AI service tests (offline: adapters, tools, mock); needs uv
 check: ## frontend typecheck + design guards (needs Node + pnpm)
 	pnpm --filter @kit/web typecheck && ./scripts/check-no-native-controls.sh
 
-.PHONY: help setup up down restart logs ps reset rebuild clean offline local dev chat types test check replay
+.PHONY: help setup up down restart logs ps reset rebuild clean offline local dev chat types test check replay replay-commande smoke-commande smoke-fiches

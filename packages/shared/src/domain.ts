@@ -193,6 +193,8 @@ export interface Order {
   lines: OrderLine[];
   totalHt: number; // computed on write
   note?: string;
+  /** What a shortage call changed on this order (quantity, product, delivery date), oldest first. */
+  changes?: { at: IsoDateTime; text: string }[];
   createdAt: IsoDateTime;
   createdBy: string; // "sophie" | "voice-agent" | ...
   confirmedAt?: IsoDateTime;

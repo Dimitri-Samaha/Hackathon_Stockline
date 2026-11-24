@@ -148,7 +148,7 @@ export function CallBriefCard({ call: c }: { call: CallBrief }) {
               ...(c.draftPurchaseOrder ? [{ label: "Brouillon", value: <span><Mono>{c.draftPurchaseOrder.number}</Mono> · {fmtQty(c.asks?.draftQty ?? c.draftPurchaseOrder.qty, unit)} à confirmer</span> }] : []),
               ...(c.asks?.extraQty ? [{ label: "En plus", value: <span className="font-medium">{fmtQty(c.asks.extraQty, unit)}</span> }] : []),
               { label: "Prix habituel", value: euro(c.asks?.usualPrice) },
-              { label: "Prix maximum", value: <span>{euro(c.asks?.maxPrice)} <span className="text-muted-foreground">(au-delà : l'acheteur valide)</span></span> },
+              { label: "Prix maximum", value: euro(c.asks?.maxPrice) },
               ...(s.clientsWaiting ? [{ label: "Clients en attente", value: String(s.clientsWaiting) }] : []),
             ]}
           />
@@ -156,25 +156,20 @@ export function CallBriefCard({ call: c }: { call: CallBrief }) {
       ) : null}
 
       {c.allocationReason ? (
-        <Section title="Pourquoi cette attribution"><p className="text-[13px] leading-relaxed">{c.allocationReason}</p></Section>
+        <Section title="Priorité"><p className="text-[13px] leading-relaxed">{c.allocationReason}</p></Section>
       ) : null}
 
       {c.options?.length ? (
-        <Section title="Ce que l'agent peut proposer" count={c.options.length}>
+        <Section title="Options">
           <ol className="flex flex-col gap-1.5">
             {c.options.map((o, i) => (
               <li key={`${o.code}-${o.productId ?? i}`} className="flex gap-2 text-[13px] leading-snug">
                 <span className="num w-4 shrink-0 text-muted-foreground">{i + 1}.</span>
-                <span>{cap(o.label)}{o.askFirst ? <span className="text-muted-foreground"> (demander d'abord s'il accepte un remplacement)</span> : null}</span>
+                <span>{cap(o.label)}</span>
               </li>
             ))}
           </ol>
-          <p className="mt-2 text-[12px] text-muted-foreground">Rien d'autre : l'ERP refuse une option hors de cette liste.</p>
         </Section>
-      ) : null}
-
-      {c.client?.avoid?.length ? (
-        <Section title="Ce qui l'agace"><p className="text-[12.5px] leading-relaxed text-secondary-foreground">{c.client.avoid.join(" · ")}</p></Section>
       ) : null}
 
       <Section title="Phrase d'ouverture">

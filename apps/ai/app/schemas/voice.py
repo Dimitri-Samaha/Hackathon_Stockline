@@ -22,6 +22,10 @@ class StartMessage(WireModel):
     session_id: str | None = None
     actor_name: str | None = None
     call_id: str | None = None  # outbound call (Le Régulateur): the agent loads this call brief and speaks first
+    client_id: str | None = None  # inbound order call: who is phoning (the page's « Qui appelle ? »); absent = the agent asks
+    desk: bool | None = None  # true = inbound order call (la prise de commande); absent = the kit's general agent, as before
+    caller_number: str | None = None  # inbound call: the calling number (caller ID); the ERP says whose it is, client or supplier
+    voice: str | None = None  # TTS voice id for this session (the page's voice chooser); absent = TTS_VOICE / the default
 
 
 class AudioStartMessage(WireModel):
@@ -78,6 +82,18 @@ class TranscriptMessage(WireModel):
     stable: str | None = None
 
 
+class CallerMessage(WireModel):
+    """Inbound order call: the caller was recognised (picked on the page, from his first sentence, or by identify_caller)."""
+
+    type: Literal["caller"] = "caller"
+    client_id: str | None = None
+    supplier_id: str | None = None  # a supplier phones
+    name: str
+    contact: str | None = None  # the person the calling number belongs to
+    number: str | None = None
+    order_id: str | None = None  # the order this call is writing to, once there is one
+
+
 class AgentTextMessage(WireModel):
     type: Literal["agent_text"] = "agent_text"
     delta: str
@@ -119,6 +135,7 @@ VoiceServerMessage = Annotated[
     Union[
         ReadyMessage,
         TranscriptMessage,
+        CallerMessage,
         AgentTextMessage,
         AgentToolMessage,
         AgentAudioStartMessage,

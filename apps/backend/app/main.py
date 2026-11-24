@@ -27,7 +27,9 @@ from app.routers import (
     client_events,
     clients,
     context,
+    fiches,
     forecast,
+    intake,
     logistics,
     orders,
     pricing,
@@ -106,6 +108,9 @@ for router in [
     shortages.shortages,
     shortages.calls,
     forecast.router,
+    intake.router,
+    fiches.fiches,
+    fiches.records,
 ]:
     app.include_router(router, responses=ERROR_RESPONSES)
 

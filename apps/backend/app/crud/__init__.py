@@ -27,6 +27,8 @@ price_rules = CRUDBase(JsonTable("price_rules"), "Règle de prix")
 context_entries = CRUDBase(JsonTable("context_entries"), "Fiche de contexte")
 events = CRUDBase(JsonTable("events"), "Événement")  # the activity log
 calls = CRUDBase(JsonTable("calls"), "Appel")  # Le Régulateur: outbound call briefs (not part of the data pack)
+call_records = CRUDBase(JsonTable("call_records"), "Enregistrement d'appel")  # every call, agent or human, turn by turn (services/call_records.py)
+fiches = CRUDBase(JsonTable("fiches"), "Fiche relation")  # what was learned about each client / supplier (services/fiches.py); key "client|cli_0001"
 
 # Data pack file name (seed/<key>.json) → CRUD. Missing files load as [].
 PACK: dict[str, CRUDBase] = {

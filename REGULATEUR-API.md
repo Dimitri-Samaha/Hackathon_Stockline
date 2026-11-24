@@ -77,6 +77,18 @@ passe à `done`, et le plan est recalculé pour les autres clients.
    n'est pas parti, et seulement une coupe de même nature : jamais un civet à la place d'un pavé), retrait.
 5. Chaque décision porte une phrase d'explication (`allocationReason`).
 
+## Périmètre et déroulé d'un appel client
+
+- La Cellule rupture couvre les livraisons **d'aujourd'hui et de demain** : on appelle le client la veille au plus tard.
+  Une rupture attendue plus loin est le travail de la Prévision.
+- `opening` dit pourquoi on appelle, ce qu'on ne pourra pas livrer et ce qu'on peut livrer. L'agent attend la réponse, puis
+  propose le reste pour un autre jour : option `backorder` (`withPartial` quand elle complète une livraison partielle,
+  `joinsOrder` quand le client a déjà une commande ce jour-là ; `upcomingOrders` liste ses prochaines commandes).
+- `POST /api/calls/{id}/resolve` accepte `restLater: true` avec `optionCode: "partial"` : la ligne est réduite et le reste
+  part sur la livraison suivante, dans la commande que le client a déjà ce jour-là s'il en a une.
+- Chaque commande touchée garde la trace de ce que l'appel a changé dans `changes` (`[{at, text}]`), affichée sur la
+  page de la commande (bloc « Modifications ») et signalée par « Modifiée » dans la liste des commandes.
+
 ## Les horaires : quand un arrivage peut repartir
 
 Par défaut (documents de l'entreprise) : un fournisseur livre à **4 h 30** au plus tard, les premiers camions partent à

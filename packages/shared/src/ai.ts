@@ -55,7 +55,11 @@ export type ChatStreamEvent =
 // ── Voice (push-to-talk, two tracks: the human "caller" and the agent) ──
 
 export type VoiceClientMessage =
-  | { type: "start"; sessionId?: string; actorName?: string; callId?: string } // opens a conversation; callId = outbound call (Le Régulateur): the agent speaks first
+  // opens a conversation; callId = outbound call (Le Régulateur): the agent speaks first; otherwise an inbound order call:
+  // desk = inbound call (the agent picks up); callerNumber = the calling number (caller ID: the ERP says whose it is,
+  // client or supplier); clientId = the client, without a number; neither: the agent recognises the caller or asks.
+  // voice = TTS voice id for this session (the page's voice chooser).
+  | { type: "start"; sessionId?: string; actorName?: string; callId?: string; clientId?: string; desk?: boolean; callerNumber?: string; voice?: string }
   | { type: "audio_start"; mime: string; hint?: string } // caller pressed space (hint: optional STT vocabulary; mock STT returns it)
   | { type: "audio_end" } // caller released space; binary frames sent in between (every 100–250 ms) are the utterance, streamed to the STT as they arrive
   | { type: "text"; text: string } // typed instead of spoken (debug)
@@ -74,6 +78,9 @@ export type VoiceServerMessage =
   // While the caller speaks (streaming STT): final=false, the whole text heard so far, resent as words are recognised;
   // `stable` = its leading part made of final words (won't change). Then once final=true: what the agent answers.
   | { type: "transcript"; track: "caller"; text: string; final: boolean; stable?: string }
+  // inbound call: the caller is recognised (a client, or a supplier); contact / number = the person the number belongs to;
+  // orderId = the order the call writes to
+  | { type: "caller"; clientId?: string; supplierId?: string; name: string; contact?: string; number?: string; orderId?: string }
   | { type: "agent_text"; delta: string }
   | { type: "agent_tool"; name: string; ok?: boolean; ms?: number; args?: Record<string, unknown> }
   | { type: "agent_audio_start"; mime: string } // binary frames follow

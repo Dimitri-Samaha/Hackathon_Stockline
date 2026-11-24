@@ -40,6 +40,15 @@ _À compléter au fil de l'eau : quoi, pourquoi, ce qu'on a essayé et abandonn�
   Par défaut 4 h 30 pour l'arrivée et 5 h 30 pour le premier départ (nos documents) ; si le fournisseur annonce une autre
   heure pendant l'appel, ou si elle est écrite sur le bon, elle remplace la valeur par défaut et les clients concernés
   passent à la tournée suivante. Avant, un fournisseur qui disait « demain 14 h » faisait promettre une livraison demain matin.
+- Appel entrant : le même agent prend aussi la commande quand c'est le client qui appelle (c'est ce que le jury teste au micro).
+  Fiche de l'appelant préparée par l'ERP, appelant reconnu par du code avant le modèle, et chaque ligne vérifiée contre le
+  stock encore promettable (arrivages moins ce que le Régulateur a déjà attribué) avant d'être écrite. Modifier ou retirer
+  une ligne, compte bloqué, plafond d'encours, minimum, bécasse : dans le code. Détail, routes et mesures : [COMMANDE.md](COMMANDE.md).
+- Périmètre : la Cellule rupture traite les livraisons d'aujourd'hui et de demain (le client est appelé la veille au plus
+  tard) ; plus loin, c'est la Prévision. L'appel client suit un ordre fixe : la raison de l'appel et ce qu'on peut livrer,
+  la réponse du client, puis la proposition du reste pour un autre jour, sur une commande qu'il a déjà si possible.
+- Lisibilité : chaque commande modifiée par un appel porte un bloc « Modifications » (quantité, produit, date de livraison
+  déplacée) et un repère « Modifiée » dans la liste. La page Cellule rupture a été allégée : un tableau par produit.
 - Abandonné : le speech-to-speech (on perd le contrôle des chiffres dits et des écritures dans l'ERP).
 
 ## 3. Mesures
@@ -124,3 +133,68 @@ sans réponse recopiait toute la fiche (3,3 s avant le premier son).
 
 Pas encore fait : tour parlé avec bruit de fond, interruption de l'agent (barge-in), mains libres sans la touche Espace,
 choix d'une voix française.
+
+## La fiche relation (24/11, vers 0 h 50)
+
+Une fiche par client et par fournisseur, mise à jour après chaque appel. Détail et API : [FICHES.md](FICHES.md).
+
+- Trois couches, affichées avec leur origine : des leviers **calculés** depuis l'ERP sans modèle (marge de manœuvre par produit,
+  issue de chaque annonce de tarif passée, paiement, alternatives fournisseurs), les **notes de la maison**, et ce qui est
+  **appris** des appels.
+- Tous les appels sont enregistrés tour par tour (agent vocal, ou commercial par import). L'analyse tourne après l'appel, hors
+  du chemin vocal : aucune latence ajoutée à un tour.
+- Le modèle ne peut qu'envoyer des opérations, chacune avec une citation mot pour mot. L'ERP cherche la citation dans
+  l'enregistrement et refuse l'opération s'il ne la trouve pas. Les refus restent visibles dans la fiche.
+- Ce qui est appris revient dans la fiche d'appel du prochain appel de l'agent avec la même personne.
+- Mesuré sur un appel de commercial de 9 prises de parole (Le Grand Veneur), avec le modèle des appels : lecture de l'historique
+  puis de l'appel en 26 s, 8 lignes tirées de l'historique, 5 apprises de l'appel, 1 confirmée, aucune refusée.
+- Essayé d'abord avec 1 500 tokens de budget pour l'analyste : réponse vide, tout le budget partait dans la réflexion. Passé à 8 000.
+- Hypothèse à valider : plancher de marge à 15 % pour le calcul de la marge de manœuvre.
+
+## Une seule voix pour tous les appels (24/11, vers 1 h)
+
+Avant : deux textes « comment parler » presque identiques (appels de rupture, prise de commande), des phrases d'attente et des
+règles de conduite recopiées. Une règle changée d'un côté ne changeait pas de l'autre.
+
+- **Une classe de base, `VoiceCall` (`apps/ai/app/agent/voice.py`)** : comment l'agent parle, comment il se conduit, ses phrases
+  d'attente, ce qu'il dit quand il n'entend pas, le vocabulaire envoyé à la transcription, le cadre du prompt.
+  **Les types d'appel en héritent (`agent/call_types.py`)** et ne changent que la mission, la fiche et les outils :
+
+  ```
+  VoiceCall
+  ├── OutboundCall            l'agent appelle
+  │   ├── ShortageClientCall      rupture : prévenir un client
+  │   └── SupplierCall            rupture : obtenir une réponse d'un fournisseur
+  │       └── ForecastSupplierCall    prévision : commander en avance
+  └── InboundCall             l'agent décroche
+      ├── OrderDeskCall           prise de commande
+      └── SupplierLineCall        un fournisseur appelle : prendre le message
+  ```
+
+  `voice_call_for(call, intake)` choisit la classe ; la session vocale ne connaît plus que `VoiceCall`.
+  Testé : `tests/test_voice_hierarchy.py` vérifie que les six cas portent les mêmes règles de parole et de conduite.
+- **Reconnaissance au numéro** : voir [COMMANDE.md](COMMANDE.md). Le tutoiement était calculé par entreprise ; il l'est par
+  personne. Trouvé en rejouant un appel : l'agent disait « salut Valérie ! » à une vendeuse qui vouvoie, parce que son patron tutoie.
+- **Voix française** : la voix par défaut était une voix anglaise multilingue. Par défaut maintenant une voix française
+  conversationnelle du compte (`OOiDJrD1goukqfTpiySr`). Si le compte ne l'a pas, la voix d'origine reprend toute seule.
+  La page Voix a un sélecteur des voix du compte, avec écoute sur une phrase du métier ; `TTS_VOICE` fixe le défaut.
+  Premier octet audio mesuré sur cinq voix, une phrase de 14 mots : 121 à 240 ms.
+- **Ce qui trahissait une machine, corrigé** : la même phrase d'attente à chaque outil (trois variantes par outil, jamais deux
+  fois de suite, pré-synthétisées au début de l'appel) ; « Rien entendu — réessayez. » (remplacé par « Allô ? Je vous entends
+  mal. », dit à voix haute) ; les dates, bocaux, pourcentages et « PAC » lus tels quels (`agent/spoken.py`, 30 cas de plus) ;
+  chaque phrase synthétisée sans la précédente (le texte déjà dit est passé à ElevenLabs, l'intonation enchaîne) ; après une
+  interruption, l'historique gardait des phrases que l'appelant n'avait jamais entendues.
+- **Honnêteté** : si on lui demande s'il est un robot, l'agent répond en une phrase qu'il est l'assistant vocal de la maison, puis
+  continue. Il ne s'invente ni prénom ni métier. Vérifié en appel sortant et entrant.
+- **Rejoués avec le vrai modèle (texte, sans micro), 24/11 vers 2 h** : rupture chez un client qui refuse les substitutions
+  (reliquat créé, bon 4471 noté) et la même avec « je parle à un robot ? » au milieu (réponse honnête, puis l'appel continue) ;
+  rupture chez un client qu'on tutoie (remplacement enregistré) ; fournisseur à 27 € ramené à 25 € (bon d'achat enregistré) ;
+  vendeuse reconnue à son numéro et vouvoyée ; fournisseur qui rappelle (appel du Régulateur repris, réponse enregistrée) ;
+  fournisseur qui prévient d'un retard (message noté pour l'acheteur) ; numéro inconnu puis « c'est Yannick, du Domaine de
+  Sologne » (reconnu, 10 kg de civet en brouillon, bon 5120 relu avant validation).
+  Délai de réponse du modèle sur ces tours : 0,5 à 2,4 s.
+- **Trouvé en rejouant, corrigé** : « je vous appelle » identifiait Le Rendez-vous des Chasseurs ; un fournisseur en ligne était
+  repris pour un client ; « Je note. C'est noté : … » se répétait (les phrases d'attente des outils qui écrivent ne disent plus
+  « je note ») ; l'agent disait « c'est calé » avant d'avoir enregistré la réponse du fournisseur.
+- **Pas vérifié** : à l'oreille (le choix de la voix reste à faire par un humain), avec bruit de fond, et l'effet réel de la
+  continuité d'intonation. Mains libres : toujours non, par décision d'équipe.

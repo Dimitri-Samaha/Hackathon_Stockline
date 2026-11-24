@@ -38,6 +38,7 @@ class ResolveInput(Input):
     option_code: Literal["backorder", "partial", "substitute", "remove"]
     qty: float | None = None  # defaults to the option's quantity; never above it
     product_id: str | None = None  # which substitute, when several are offered
+    rest_later: bool = False  # with "partial": the client also takes the remainder on the later delivery offered (backorder option)
     note: str | None = None
 
 

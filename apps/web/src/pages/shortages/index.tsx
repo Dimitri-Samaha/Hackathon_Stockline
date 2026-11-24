@@ -5,8 +5,8 @@
 import { useMemo, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, PhoneOutgoing, RefreshCw, Siren, User } from "lucide-react";
-import type { CallBrief, CallSummary, Shortage, ShortageLine } from "@kit/shared";
+import { PhoneOutgoing, RefreshCw, Siren } from "lucide-react";
+import type { CallSummary, Shortage, ShortageLine } from "@kit/shared";
 import { cn } from "@/lib/cn";
 import { fmtDate, fmtQty, todayIso } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
@@ -53,7 +53,7 @@ export default function ShortagesPage() {
     <Page>
       <PageHeader
         title="Cellule rupture"
-        meta={<span className="text-[12px] text-muted-foreground">Qui reçoit quoi, et qui l'agent appelle · {fmtDate(today)}</span>}
+        meta={<span className="text-[12px] text-muted-foreground">Livraisons d'aujourd'hui et de demain</span>}
         actions={
           <>
             <Button size="sm" icon={RefreshCw} loading={busy} onClick={plan}>Recalculer</Button>
@@ -71,13 +71,10 @@ export default function ShortagesPage() {
           ) : (
             <>
               <StatGrid>
-                <Stat label="Produits en rupture" value={<span className="num">{shortages.data ? list.length : "—"}</span>}
-                  hint={list.length ? list.map((s) => s.shortName).join(", ") : "Stock et arrivages couvrent les commandes"} tone={list.length ? "destructive" : undefined} />
-                <Stat label="Ventes exposées" value={<Money value={shortages.data ? exposed : undefined} compact />} hint="Ce qui manque encore, au prix catalogue" />
-                <Stat label="Appels à passer" value={<span className="num">{queue.data ? open.length : "—"}</span>}
-                  hint={next ? `Prochain : ${callWho(next)}` : "La file est vide"} tone={open.length ? "violet" : undefined} />
-                <Stat label="Appels réglés" value={<span className="num">{queue.data ? `${done.length} / ${calls.length}` : "—"}</span>}
-                  hint="Chaque résultat est écrit dans l'ERP" tone={done.length && !open.length ? "success" : undefined} />
+                <Stat label="Produits en rupture" value={<span className="num">{shortages.data ? list.length : "—"}</span>} tone={list.length ? "destructive" : undefined} />
+                <Stat label="Ventes exposées" value={<Money value={shortages.data ? exposed : undefined} compact />} />
+                <Stat label="Appels à passer" value={<span className="num">{queue.data ? open.length : "—"}</span>} tone={open.length ? "violet" : undefined} />
+                <Stat label="Appels réglés" value={<span className="num">{queue.data ? `${done.length} / ${calls.length}` : "—"}</span>} />
               </StatGrid>
               <div className="flex flex-col gap-8 px-5 py-5">
                 {shortages.isLoading ? <Skeleton className="h-40 w-full" /> : null}
@@ -89,9 +86,6 @@ export default function ShortagesPage() {
             </>
           )}
         </PageBody>
-        <aside className="hidden w-[300px] shrink-0 border-l border-border bg-card lg:block xl:w-[340px]">
-          <Queue calls={calls} loading={queue.isLoading} sel={sel} onSelect={(id) => setSel(id === sel ? "" : id)} />
-        </aside>
       </div>
       {sel ? (
         <SidePanel
@@ -112,15 +106,6 @@ export default function ShortagesPage() {
 
 // ───────── One short product: the numbers, the supplier, the allocation ─────────
 
-function Figure({ label, value, unit, tone }: { label: string; value: number; unit: string; tone?: "destructive" }) {
-  return (
-    <span className="flex items-baseline gap-1.5">
-      <span className="text-[12px] text-muted-foreground">{label}</span>
-      <Qty value={value} unit={unit} tone={tone} className="text-[13px] font-medium" />
-    </span>
-  );
-}
-
 function ProductBlock({ s, today, sel, onSelect, onDial }: {
   s: Shortage; today: string; sel: string; onSelect: (id: string) => void; onDial: (id: string) => void;
 }) {
@@ -134,7 +119,6 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
   const stop = (fn: () => void) => (e: MouseEvent) => { e.stopPropagation(); fn(); };
 
   const columns = useMemo<Column<ShortageLine>[]>(() => [
-    { id: "rank", header: "Rang", width: 52, numeric: true, cell: (l) => <span className="num text-muted-foreground">{l.rank ?? "—"}</span> },
     {
       id: "client", header: "Client",
       cell: (l) => (
@@ -153,9 +137,10 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
         </span>
       ),
     },
-    { id: "need", header: "Manque", width: 92, numeric: true, cell: (l) => <Qty value={l.need} unit={s.unit} /> },
+    { id: "ordered", header: "Commandé", width: 100, numeric: true, hideBelow: 980, cell: (l) => <Qty value={l.ordered} unit={s.unit} /> },
+    { id: "need", header: "Manque", width: 92, numeric: true, cell: (l) => l.state === "settled" ? <span className="text-muted-foreground">—</span> : <Qty value={l.need} unit={s.unit} tone="destructive" /> },
     {
-      id: "allocated", header: "Attribué", width: 170, numeric: true,
+      id: "allocated", header: "Livrable", width: 170, numeric: true,
       cell: (l) => l.state === "settled" ? <span className="text-muted-foreground">réglé</span>
         : l.allocated ? (
           <span className="flex items-center justify-end gap-2 whitespace-nowrap">
@@ -168,10 +153,6 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
             <span className="text-warning">{dayWord(l.later.date, today)}</span>
           </span>
         ) : <span className="text-destructive">rien</span>,
-    },
-    {
-      id: "why", header: "Pourquoi ce rang", hideBelow: 1180, muted: true,
-      cell: (l) => <span className="truncate">{l.scoreReasons.length ? l.scoreReasons.join(", ") : "aucun critère particulier"}{l.committed ? " · reliquat déjà promis" : ""}</span>,
     },
     {
       id: "call", header: "Appel", width: 264,
@@ -205,17 +186,11 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
         </span>
       ) : undefined}
     >
-      <div className="mb-1.5 flex flex-wrap items-baseline gap-x-6 gap-y-1">
-        <Figure label="À servir" value={s.demand} unit={s.unit} />
-        <Figure label="En stock" value={s.freeNow} unit={s.unit} />
-        <Figure label="Confirmé par le fournisseur" value={s.incoming.reduce((n, p) => n + p.qty, 0)} unit={s.unit} />
-        <Figure label="Manque" value={Math.max(s.gap, 0)} unit={s.unit} tone={s.gap > 0 ? "destructive" : undefined} />
-      </div>
-      <p className="mb-2 text-[12px] leading-relaxed text-muted-foreground">
-        {s.supplier.name ? `${s.supplier.name}${s.supplier.city ? ` (${s.supplier.city})` : ""}` : "Fournisseur non renseigné"}
-        {s.incoming.map((p) => ` · ${p.number} : ${fmtQty(p.qty, s.unit)} attendus ${fmtDate(p.expectedDate)}${p.expectedTime ? ` à ${hourWord(p.expectedTime)}${p.timeIsDefault ? " (heure par défaut)" : ""}` : ""}`).join("")}
-        {s.draftPurchaseOrders.map((p) => ` · brouillon ${p.number} : ${fmtQty(p.qty, s.unit)} à confirmer`).join("")}
-        {s.reason ? ` · ${s.reason}` : ""}
+      <p className="mb-2 text-[12.5px] text-muted-foreground">
+        À servir <span className="num text-foreground">{fmtQty(s.demand, s.unit)}</span> · en stock <span className="num text-foreground">{fmtQty(s.freeNow, s.unit)}</span>
+        {s.incoming.map((p) => <span key={p.lineId}> · <span className="num text-foreground">{fmtQty(p.qty, s.unit)}</span> attendus {fmtDate(p.expectedDate)} à {hourWord(p.expectedTime ?? "04:30")}</span>)}
+        {s.draftPurchaseOrders.length ? " · commande fournisseur à confirmer" : ""}
+        {s.gap > 0 ? <> · manque <span className="num font-medium text-destructive">{fmtQty(s.gap, s.unit)}</span></> : null}
       </p>
       <DataTable
         columns={columns}
@@ -227,61 +202,5 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
         paginate={false}
       />
     </Section>
-  );
-}
-
-// ───────── The call queue, in the order the agent makes the calls ─────────
-
-function Queue({ calls, loading, sel, onSelect }: { calls: CallBrief[]; loading: boolean; sel: string; onSelect: (id: string) => void }) {
-  const open = calls.filter((c) => isOpen(c.status));
-  const closed = calls.filter((c) => !isOpen(c.status));
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4">
-        <span className={SECTION_LABEL}>File d'appels</span>
-        <span className="num ml-auto text-[11.5px] text-muted-foreground">{closed.length} réglé{closed.length > 1 ? "s" : ""} · {open.length} à passer</span>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {loading ? (
-          Array.from({ length: 5 }).map((_, i) => <div key={i} className="border-b border-border px-4 py-2.5"><Skeleton className="h-3 w-[70%]" /></div>)
-        ) : !calls.length ? (
-          <EmptyState compact icon={PhoneOutgoing} title="Aucun appel dans la file" description="« Recalculer » crée un appel fournisseur et un appel par client touché." />
-        ) : (
-          <ol>{[...open, ...closed].map((c, i) => <QueueRow key={c.id} c={c} n={i < open.length ? i + 1 : undefined} selected={c.id === sel} onSelect={onSelect} />)}</ol>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function QueueRow({ c, n, selected, onSelect }: { c: CallBrief; n?: number; selected: boolean; onSelect: (id: string) => void }) {
-  const st = CALL_STATUS[c.status];
-  const Icon = c.kind === "supplier" ? Building2 : User;
-  const truck = c.order?.truckLeft ? `camion parti ${c.order.truckLeaves}` : c.order?.truckLeaves ? `départ ${c.order.truckLeaves}` : undefined;
-  const sub = [callContact(c), c.shortage.shortName, truck].filter(Boolean).join(" · ");
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={() => onSelect(c.id)}
-        className={cn(
-          "flex w-full items-start gap-2.5 border-b border-border px-4 py-2.5 text-left transition-colors hover:bg-muted/60",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-          selected && "bg-row-selected", !isOpen(c.status) && "opacity-70",
-        )}
-      >
-        <span className="num mt-px w-4 shrink-0 text-right text-[11.5px] text-muted-foreground">{n ?? ""}</span>
-        <Icon size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{callWho(c)}</span>
-            {c.trigger === "forecast" ? <Badge tone="info">Prévision</Badge> : null}
-            <StatusDot tone={st.tone} label={st.label} className="shrink-0 text-[11.5px]" />
-          </span>
-          <span className="block truncate text-[11.5px] text-muted-foreground">{sub}</span>
-          {c.outcome?.summary ? <span className="mt-0.5 line-clamp-2 block text-[11.5px] text-secondary-foreground">{String(c.outcome.summary)}</span> : null}
-        </span>
-      </button>
-    </li>
   );
 }

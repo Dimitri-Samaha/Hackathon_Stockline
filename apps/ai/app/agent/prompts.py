@@ -14,7 +14,7 @@ import httpx
 from app.config import settings
 from app.schemas import ChatMode
 
-from .call_prompt import build_call_prompt
+from .call_types import voice_call_for
 
 # The role line is filled per company: {company} from GET /api/meta, {trade} from meta.trade if the ERP has it,
 # else the first sentence of DATA_DIR/context/*entreprise*.md (see company_trade). Each team runs a different trade.
@@ -53,12 +53,14 @@ COMMAND_RULES = """MODE COMMANDE VOCALE (un seul tour) — un commercial pilote 
 MODE_RULES = {"chat": CHAT_RULES, "voice": VOICE_RULES, "command": COMMAND_RULES}
 
 
-async def build_system_prompt(mode: ChatMode, actor_name: str | None = None, call: dict | None = None) -> str:
+async def build_system_prompt(mode: ChatMode, actor_name: str | None = None, call: dict | None = None, intake: dict | None = None) -> str:
     meta = await get_meta()
     today = meta.get("today") or datetime.now(UTC).date().isoformat()
     company = meta.get("company") or "un grossiste alimentaire"
-    if call:  # outbound call: a short prompt built from the call brief only (agent/call_prompt.py)
-        return build_call_prompt(call, company, f"{french_date(today)} ({today})")
+    # A phone call (outbound or inbound): the shared voice + this call's mission + its brief (agent/voice.py, call_types.py).
+    if voice_call := voice_call_for(call, intake):
+        catalogue = await get_catalogue() if voice_call.kind == "order_desk" else None
+        return voice_call.system_prompt(company, f"{french_date(today)} ({today})", catalogue=catalogue)
     trade = meta.get("trade") or company_trade()
     parts = [
         ROLE.format(company=company, trade=f"Activité : {trade}" if trade else "C'est un grossiste alimentaire"),
@@ -88,6 +90,26 @@ async def get_meta() -> dict:
         return _meta_cache[1]
     except (httpx.HTTPError, ValueError):
         return {}
+
+
+_catalogue_cache: tuple[float, list[dict]] | None = None
+
+
+async def get_catalogue() -> list[dict]:
+    """The active products as they are said on the phone (GET /api/intake/catalogue), cached for five minutes so the
+    prompt of an order call stays byte-identical from turn to turn. [] if the ERP is down."""
+    global _catalogue_cache
+    if _catalogue_cache and time.monotonic() - _catalogue_cache[0] < 300:
+        return _catalogue_cache[1]
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            res = await client.get(f"{settings.erp_api_url}/api/intake/catalogue")
+        if not res.is_success:
+            return []
+        _catalogue_cache = (time.monotonic(), res.json())
+        return _catalogue_cache[1]
+    except (httpx.HTTPError, ValueError):
+        return []
 
 
 def read_context_files() -> str:

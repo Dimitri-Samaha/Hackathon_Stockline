@@ -6,7 +6,7 @@ import { Ban, CheckCircle2, FileText, PackageCheck, ShoppingCart, Truck } from "
 import type { Id, OrderDetail, ProductSummary, Warning } from "@kit/shared";
 import { api } from "@/lib/api";
 import { qk, useApiMutation, useOrder, useProducts } from "@/lib/queries";
-import { Button, DateLabel, Page, PageBody, PageHeader, StatusDot } from "@/ui";
+import { Button, DateLabel, Page, PageBody, PageHeader, Section, StatusDot } from "@/ui";
 import { DocumentKpis, DocumentLayout, DocumentNote, DocumentNotFound, DocumentSkeleton, UsualBasket, useArm, WarningList } from "@/features/document/blocks";
 import { LinesTable } from "@/features/document/lines";
 import { orderToDoc } from "@/features/document/model";
@@ -59,6 +59,18 @@ function OrderView({ order }: { order: OrderDetail }) {
           main={<>
             {order.status !== "cancelled" ? (
               <WarningList warnings={warnings} note={confirmWarnings?.length ? "retour de la confirmation" : undefined} onDismiss={confirmWarnings ? () => setConfirmWarnings(null) : undefined} />
+            ) : null}
+            {order.changes?.length ? (
+              <Section title="Modifications" count={order.changes.length}>
+                <ul className="flex flex-col gap-1.5 rounded-[4px] border border-warning/40 bg-warning/[.06] px-3 py-2.5">
+                  {order.changes.map((c) => (
+                    <li key={c.at + c.text} className="flex gap-3 text-[13px] leading-snug">
+                      <DateLabel date={c.at} format="datetime" className="shrink-0 text-muted-foreground" />
+                      <span>{c.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
             ) : null}
             <LinesTable doc={doc} products={products} onAlternatives={(l) => setAltLineId(l.id)} />
             <DocumentNote doc={doc} />

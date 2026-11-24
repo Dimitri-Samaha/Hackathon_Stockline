@@ -30,6 +30,7 @@ from .voice import (
     AgentToolMessage,
     AudioEndMessage,
     AudioStartMessage,
+    CallerMessage,
     ReadyMessage,
     ResetMessage,
     StartMessage,

@@ -45,6 +45,8 @@ def write_pack(pack: Doc) -> None:
             table.table.replace_all(pack.get(key) or [])
         crud.events.table.replace_all([])
         crud.calls.table.replace_all([])
+        crud.call_records.table.replace_all([])
+        crud.fiches.table.replace_all([])
         set_meta(pack["meta"])
     reset_sequences()
     freeze_heap()

@@ -50,6 +50,30 @@ check("lièvre: no stock, a draft purchase order is waiting", lievre.get("firstS
 check("pavé de cerf is left to the shortage desk", pave.get("status") == "en_rupture", pave.get("status"))
 check("proposed quantities are whole pieces or half kilos", all((l["proposedQty"] * 2) % 1 == 0 for l in lines.values()))
 
+# Hours: an arrival serves a truck only if it is on the dock one hour before the truck leaves (04:30 and 05:30 by default).
+inc = bresse["incoming"][0]
+po_id, arr = inc["purchaseOrderId"], inc["expectedDate"]
+
+
+def bresse_now() -> tuple[dict, dict]:
+    row = call("GET", f"/api/forecast/products/{bresse['productId']}")[1]
+    return row, next(x for x in row["days"] if x["date"] == arr)
+
+
+row, day = bresse_now()
+check("default hours: arrival 04:30, usable from 05:30, in time for that day's trucks", inc["expectedTime"] == "04:30" and inc["usableFrom"] == f"{arr}T05:30" and day["short"] == 0 and not day.get("lateArrivals"), inc)
+call("PATCH", f"/api/purchase-orders/{po_id}", {"note": "Livraison à 14 h"})
+row, late = bresse_now()
+check("an hour written on the order (14 h): usable from 15:00, after the trucks have left → that day runs short",
+      row["incoming"][0]["expectedTime"] == "14:00" and row["incoming"][0]["usableFrom"] == f"{arr}T15:00" and late["short"] > 0 and late.get("lateArrivals", 0) > 0 and "14 h" in row["reason"], (row["incoming"][0], late, row["reason"]))
+call("PATCH", f"/api/purchase-orders/{po_id}", {"note": "Livraison à 5 h 15"})
+row, mid = bresse_now()
+check("05:15 → usable 06:15: too late for the 05:30 truck only, the later trucks are served", row["incoming"][0]["usableFrom"] == f"{arr}T06:15" and mid.get("lateArrivals", 0) > 0 and mid["short"] < late["short"], mid)
+call("PATCH", f"/api/purchase-orders/{po_id}", {"note": "Livraison à 3 h"})
+check("an earlier hour (3 h) changes nothing", bresse_now()[1]["short"] == 0)
+call("PATCH", f"/api/purchase-orders/{po_id}", {"note": ""})
+check("without an hour the default applies again", bresse_now()[0]["incoming"][0].get("timeIsDefault") is True)
+
 status, csv = call("GET", "/api/forecast/purchase-sheet.csv", raw=True)
 check("CSV export opens in Excel (BOM, semicolons)", status == 200 and csv.startswith("﻿Fournisseur;") and csv.count("\r\n") == len(lines) + 1, csv[:60])
 
@@ -69,10 +93,10 @@ status, again = call("POST", "/api/forecast/plan")
 check("planning twice creates nothing new", status == 200 and again["created"] == 0 and again["refreshed"] == len(early), again)
 
 hare = next(c for c in early.values() if c["productId"] == lievre["productId"])
-status, res = call("POST", f"/api/calls/{hare['id']}/supplier-answer", {"confirmedQty": 42, "date": "2026-11-26", "time": "avant 5 h"})
+status, res = call("POST", f"/api/calls/{hare['id']}/supplier-answer", {"confirmedQty": 42, "date": "2026-11-26", "time": "avant 4 h"})
 po = call("GET", f"/api/purchase-orders/{res['call']['outcome'].get('purchaseOrderId', '-')}")[1] if status == 200 else {}
 check("lièvre: the supplier confirms → the draft purchase order is sent", status == 200 and res["call"]["status"] == "done" and po.get("status") == "sent", res)
-check("lièvre is now covered and off the sheet", "LIE-PL" not in sheet_lines())
+check("lièvre is now covered and off the sheet (on the dock at 4 h, loadable at 5 h, before the 05:30 truck)", "LIE-PL" not in sheet_lines())
 
 br = next(c for c in early.values() if c["productId"] == bresse["productId"])
 status, res = call("POST", f"/api/calls/{br['id']}/supplier-answer",

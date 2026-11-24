@@ -16,6 +16,7 @@ import { fmtPercent } from "@/lib/format";
 import { qk, useApiMutation, useClient, useContextFor, useInvoicesPage } from "@/lib/queries";
 import { ContextSummary, EntityContext } from "@/pages/context/shared";
 import { useUrlState } from "@/lib/url-state";
+import { FicheTab } from "@/features/fiche/fiche";
 import { TagEditor } from "@/ui/tags";
 import { useCreateDocument } from "@/features/document/create";
 import { GroupsStrip } from "@/pages/history/timeline";
@@ -66,10 +67,11 @@ function ClientView({ c }: { c: ClientDetail }) {
         }
         tabs={
           <Tabs
-            value={tab as "overview" | "history" | "context"}
+            value={tab as "overview" | "fiche" | "history" | "context"}
             onChange={setTab}
             items={[
               { id: "overview", label: "Vue d'ensemble" },
+              { id: "fiche", label: "Fiche relation" },
               { id: "history", label: c.eventStats.open ? <>Historique <Dot tone="warning" /></> : "Historique", count: c.eventStats.total },
               { id: "context", label: "Contexte", count: ctx?.entries.length },
             ]}
@@ -94,7 +96,7 @@ function ClientView({ c }: { c: ClientDetail }) {
       />
       <PageBody flush>
         <GroupsStrip><TagEditor scope="client" value={c.tags} entityId={c.id} /></GroupsStrip>
-        {tab === "history" ? <ClientHistoryTab c={c} /> : tab === "context" ? (
+        {tab === "fiche" ? <FicheTab type="client" id={c.id} /> : tab === "history" ? <ClientHistoryTab c={c} /> : tab === "context" ? (
           <EntityContext scope="client" id={c.id} label={c.name} layout="tab" newOpen={!!newCtx} onNewClose={() => setNewCtx("")} />
         ) : <>
         <StatGrid className="md:grid-cols-5">

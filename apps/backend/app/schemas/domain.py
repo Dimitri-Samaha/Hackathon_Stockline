@@ -194,6 +194,7 @@ class OrderBase(Schema):
     route_run_id: Id | None = None
     total_ht: float  # computed on write
     note: str | None = None
+    changes: list[dict[str, str]] | None = None  # what a shortage call changed on this order: [{at, text}], oldest first
     created_at: IsoDateTime
     created_by: str  # "sophie" | "voice_agent" | ...
     confirmed_at: IsoDateTime | None = None
@@ -224,6 +225,7 @@ class PurchaseOrderBase(Schema):
     supplier_id: Id
     status: PurchaseOrderStatus
     expected_date: IsoDate
+    expected_time: str | None = None  # "HH:MM" announced by the supplier; unset = 04:30, the house default
     total_ht: float
     created_at: IsoDateTime
     note: str | None = None

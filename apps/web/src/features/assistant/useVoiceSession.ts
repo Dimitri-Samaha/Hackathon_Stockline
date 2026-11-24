@@ -27,6 +27,8 @@ export interface VoiceTurn {
 export interface Providers { llm: string; stt: string; tts: string; sessionId: string }
 
 const REC_MIME = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+/** Where the Voice page keeps the TTS voice chosen for this browser (sent in the "start" message). */
+export const VOICE_KEY = "voice-erp:tts-voice";
 const wsUrl = () => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${AI_BASE}/voice`;
 
 export function useVoiceSession() {
@@ -37,6 +39,8 @@ export function useVoiceSession() {
   const [turns, setTurns] = useState<VoiceTurn[]>([]);
   const [level, setLevel] = useState(0);
   const [lastError, setLastError] = useState<string>();
+  // Inbound order call: who the agent is talking to (picked on the page or recognised by voice) and the order it writes to.
+  const [caller, setCaller] = useState<{ clientId?: string; supplierId?: string; name: string; contact?: string; number?: string; orderId?: string }>();
 
   const ws = useRef<WebSocket>();
   const sessionId = useRef<string>();
@@ -139,6 +143,9 @@ export function useVoiceSession() {
         setActivity((a) => (a === "recording" ? a : "thinking"));
         break;
       }
+      case "caller":
+        setCaller({ clientId: m.clientId, supplierId: m.supplierId, name: m.name, contact: m.contact, number: m.number, orderId: m.orderId });
+        break;
       case "agent_text":
         patchTurn(id, (t) => ({ ...t, agent: { ...t.agent, text: t.agent.text + m.delta, at: t.agent.at ?? Date.now() } }));
         break;
@@ -200,8 +207,16 @@ export function useVoiceSession() {
     sock.binaryType = "arraybuffer";
     ws.current = sock;
     // /voice?call=call_0003 → outbound call of the "cellule rupture": the server loads that call brief and the agent speaks first.
-    const callId = new URLSearchParams(location.search).get("call") ?? undefined;
-    sock.onopen = () => sock.send(JSON.stringify({ type: "start", sessionId: sessionId.current, actorName: "Agent vocal", callId } satisfies VoiceClientMessage));
+    // /voice?client=cli_0013 → inbound order call from that client (« Qui appelle ? »); /voice?agent=general → the kit's general agent.
+    const query = new URLSearchParams(location.search);
+    const callId = query.get("call") ?? undefined;
+    const clientId = query.get("client") ?? undefined;
+    const desk = (!callId && query.get("agent") !== "general") || undefined;
+    // /voice?from=0613655806 → the calling number (caller ID): the ERP says whose it is. The voice comes from the page's chooser.
+    const callerNumber = query.get("from") ?? undefined;
+    let voice: string | undefined;
+    try { voice = localStorage.getItem(VOICE_KEY) ?? undefined; } catch { /* private mode */ }
+    sock.onopen = () => sock.send(JSON.stringify({ type: "start", sessionId: sessionId.current, actorName: "Agent vocal", callId, clientId, desk, callerNumber, voice } satisfies VoiceClientMessage));
     sock.onmessage = onMessage;
     sock.onclose = () => {
       if (ws.current !== sock) return;
@@ -318,12 +333,13 @@ export function useVoiceSession() {
     send({ type: "reset" });
     currentTurn.current = undefined;
     setTurns([]);
+    setCaller(undefined); // the server says again who is calling if he was picked on the page
     setActivity("idle");
     setLastError(undefined);
   }, [send, stopPlayback]);
 
   return {
-    conn, activity, mic, providers, turns, level, lastError,
+    conn, activity, mic, providers, turns, level, lastError, caller,
     startTalking, stopTalking, sendText, stopPlayback, reset, reconnect: connect,
   };
 }

@@ -132,11 +132,11 @@ def _index() -> Doc:
         status, d, cid = o["status"], o["deliveryDate"], o["clientId"]
         if status == "cancelled" or d < since:
             continue
-        if status != "draft" and d <= t:
+        if status not in ("draft", "to_validate") and d <= t:
             ordered[d].add(cid)
             for l in o["lines"]:
                 hist[d][(cid, l["productId"])] += l["qty"]
-        if d > t and status in ("draft", "confirmed", "prepared"):
+        if d > t and status in ("draft", "to_validate", "confirmed", "prepared"):
             known_orders[(d, cid)].append(o)
             for l in o["lines"]:
                 known[d][(cid, l["productId"])] += l["qty"]
@@ -150,7 +150,7 @@ def _index() -> Doc:
     incoming: dict[str, list[Doc]] = defaultdict(list)
     drafts: dict[str, list[Doc]] = defaultdict(list)
     for po in crud.purchase_orders.rows.values():
-        if po["status"] not in ("draft", "sent", "partially_received"):
+        if po["status"] not in ("draft", "to_validate", "sent", "partially_received"):
             continue
         supplier = crud.suppliers.get(po["supplierId"]) or {}
         for l in po["lines"]:

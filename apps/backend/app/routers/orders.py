@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query
 
 from app.core.listing import ListDep, Page
 from app.dependencies import CtxDep, data
-from app.schemas.inputs import OrderInput, OrderLineInput, OrderLinePatch, OrderPatch, PrepareInput
+from app.schemas.inputs import OrderInput, OrderLineInput, OrderLinePatch, OrderPatch, PrepareInput, RejectInput
 from app.schemas.views import InvoiceDetail, OrderDetail, OrderSummary
 from app.services import orders
 
@@ -60,8 +60,27 @@ async def delete_order_line(id: str, line_id: str, ctx: CtxDep):
 
 @router.post("/{id}/confirm", response_model=OrderDetail)
 async def confirm_order(id: str, ctx: CtxDep):
-    """Checks client, credit limit, stock (→ warnings), reserves stock, assigns the route run."""
+    """Checks client, credit limit, stock (→ warnings), reserves stock, assigns the route run.
+    Asked by the voice agent, the order is only recorded « à valider » (to_validate): a person validates."""
     return orders.confirm_order(ctx, id)
+
+
+@router.post("/{id}/submit", response_model=OrderDetail)
+async def submit_order(id: str, ctx: CtxDep):
+    """draft → to_validate: recorded, waiting for a person."""
+    return orders.submit_order(ctx, id)
+
+
+@router.post("/{id}/validate", response_model=OrderDetail)
+async def validate_order(id: str, ctx: CtxDep):
+    """A person accepts what the voice agent recorded (an order « à valider », or its change on a validated order)."""
+    return orders.validate_order(ctx, id)
+
+
+@router.post("/{id}/reject", response_model=OrderDetail)
+async def reject_order(id: str, ctx: CtxDep, body: RejectInput | None = None):
+    """A person refuses it: the order « à valider » is cancelled, the agent's change is undone."""
+    return orders.reject_order(ctx, id, data(body).get("reason"))
 
 
 @router.post("/{id}/prepare", response_model=OrderDetail)

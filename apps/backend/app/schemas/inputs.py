@@ -282,6 +282,12 @@ class PreparedLine(Input):
     prepared_qty: NonNegative
 
 
+class RejectInput(Input):
+    """Why a person refuses what the voice agent recorded (optional)."""
+
+    reason: str | None = None
+
+
 class PrepareInput(Input):
     """Lines not listed are considered picked exactly as ordered."""
 

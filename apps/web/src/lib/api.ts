@@ -164,6 +164,9 @@ export const api = {
     updateLine: (id: Id, lineId: Id, body: Partial<OrderLineInput> & { preparedQty?: number }) => patch<OrderDetail>(`/orders/${id}/lines/${lineId}`, body),
     removeLine: (id: Id, lineId: Id) => del<OrderDetail>(`/orders/${id}/lines/${lineId}`),
     confirm: (id: Id) => post<OrderDetail>(`/orders/${id}/confirm`),
+    /** A person accepts / refuses what the voice agent recorded (an order « à valider », or its change on a validated one). */
+    validate: (id: Id) => post<OrderDetail>(`/orders/${id}/validate`),
+    reject: (id: Id) => post<OrderDetail>(`/orders/${id}/reject`),
     prepare: (id: Id, body?: { lines?: { lineId: Id; preparedQty: number }[] }) => post<OrderDetail>(`/orders/${id}/prepare`, body),
     deliver: (id: Id) => post<OrderDetail>(`/orders/${id}/deliver`),
     invoice: (id: Id) => post<InvoiceDetail>(`/orders/${id}/invoice`),
@@ -179,6 +182,8 @@ export const api = {
     updateLine: (id: Id, lineId: Id, body: { qty?: number; unitPrice?: number; productId?: Id }) => patch<PurchaseOrderDetail>(`/purchase-orders/${id}/lines/${lineId}`, body),
     removeLine: (id: Id, lineId: Id) => del<PurchaseOrderDetail>(`/purchase-orders/${id}/lines/${lineId}`),
     send: (id: Id) => post<PurchaseOrderDetail>(`/purchase-orders/${id}/send`),
+    validate: (id: Id) => post<PurchaseOrderDetail>(`/purchase-orders/${id}/validate`),
+    reject: (id: Id) => post<PurchaseOrderDetail>(`/purchase-orders/${id}/reject`),
     receive: (id: Id, body?: { lines?: { lineId: Id; receivedQty: number }[] }) => post<PurchaseOrderDetail>(`/purchase-orders/${id}/receive`, body),
     cancel: (id: Id) => post<PurchaseOrderDetail>(`/purchase-orders/${id}/cancel`),
   },

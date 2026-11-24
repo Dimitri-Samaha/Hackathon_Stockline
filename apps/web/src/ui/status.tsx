@@ -43,6 +43,7 @@ type StatusMap<K extends string> = Record<K, { label: string; tone: Tone }>;
 
 export const ORDER_STATUS: StatusMap<OrderStatus> = {
   draft: { label: "Brouillon", tone: "muted" },
+  to_validate: { label: "À valider", tone: "warning" },
   confirmed: { label: "Confirmée", tone: "info" },
   prepared: { label: "Préparée", tone: "violet" },
   delivered: { label: "Livrée", tone: "success" },
@@ -59,6 +60,7 @@ export const INVOICE_STATUS: StatusMap<InvoiceStatus> = {
 };
 export const PO_STATUS: StatusMap<PurchaseOrderStatus> = {
   draft: { label: "Brouillon", tone: "muted" },
+  to_validate: { label: "À valider", tone: "warning" },
   sent: { label: "Envoyée", tone: "info" },
   partially_received: { label: "Reçue partiellement", tone: "warning" },
   received: { label: "Reçue", tone: "success" },

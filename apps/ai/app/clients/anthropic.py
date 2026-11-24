@@ -40,8 +40,10 @@ class AnthropicLLM(LLMClient):
         base_url: str = "https://api.anthropic.com",
         effort: str | None = "low",  # "low" keeps voice latency down; raise for harder reasoning
         http: httpx.AsyncClient | None = None,
+        thinking: str | None = None,  # None = the model's default (recent models think first); "disabled" = answer at once
     ):
         self.model, self.api_key, self.base_url, self.effort, self.http = model, api_key, base_url.rstrip("/"), effort, http
+        self.thinking = thinking
 
     def build_body(self, req: LLMRequest) -> dict:
         messages = to_anthropic_messages(req.messages)
@@ -56,6 +58,8 @@ class AnthropicLLM(LLMClient):
             body["system"] = [{"type": "text", "text": req.system, "cache_control": CACHE}]
         if self.effort:
             body["output_config"] = {"effort": self.effort}
+        if self.thinking:
+            body["thinking"] = {"type": self.thinking}
         if req.tools:
             body["tools"] = [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in req.tools]
             body["tools"][-1]["cache_control"] = CACHE
@@ -63,7 +67,15 @@ class AnthropicLLM(LLMClient):
 
     async def stream(self, req: LLMRequest) -> AsyncIterator[LLMEvent]:
         headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}
-        res = await post_stream(self.http or http_client(), f"{self.base_url}/v1/messages", json=self.build_body(req), headers=headers, limit=500)
+        try:
+            res = await post_stream(self.http or http_client(), f"{self.base_url}/v1/messages", json=self.build_body(req), headers=headers, limit=500)
+        except ProviderError as e:
+            if not (self.thinking and " 400" in str(e) and "thinking" in str(e).lower()):
+                raise
+            # this model does not take our thinking setting (some cannot turn it off): keep its default from now on
+            print(f"[ai] {self.model} refuse thinking={self.thinking} ; retour au réglage par défaut du modèle", flush=True)
+            self.thinking = None
+            res = await post_stream(self.http or http_client(), f"{self.base_url}/v1/messages", json=self.build_body(req), headers=headers, limit=500)
 
         # Content blocks stream by index; tool_use inputs arrive as partial JSON strings.
         blocks: dict[int, dict] = {}

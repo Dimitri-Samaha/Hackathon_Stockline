@@ -169,7 +169,16 @@ export interface StockLevel {
  * invoiced  = an invoice exists
  * cancelled
  */
-export type OrderStatus = "draft" | "confirmed" | "prepared" | "delivered" | "invoiced" | "cancelled";
+export type OrderStatus = "draft" | "to_validate" | "confirmed" | "prepared" | "delivered" | "invoiced" | "cancelled";
+
+/** What the voice agent changed on an order (or purchase order) a person had already validated, until a person validates
+ *  or refuses it. `before` = what it was (status, lines, date…), used to undo a refused change. */
+export interface PendingValidation {
+  since: IsoDateTime;
+  by: string;
+  changes: string[];
+  before?: Record<string, unknown>;
+}
 export type OrderSource = "phone" | "voice_agent" | "email" | "whatsapp" | "manual" | "web";
 
 export interface OrderLine {
@@ -195,8 +204,13 @@ export interface Order {
   note?: string;
   /** What a shortage call changed on this order (quantity, product, delivery date), oldest first. */
   changes?: { at: IsoDateTime; text: string }[];
+  /** The voice agent records, a person validates: its change on a validated order waits here. */
+  pendingValidation?: PendingValidation;
   createdAt: IsoDateTime;
   createdBy: string; // "sophie" | "voice-agent" | ...
+  submittedAt?: IsoDateTime; // recorded « à valider » (status to_validate) by the voice agent
+  validatedAt?: IsoDateTime; // … and validated by a person
+  validatedBy?: string;
   confirmedAt?: IsoDateTime;
   deliveredAt?: IsoDateTime;
   invoiceId?: Id;
@@ -204,7 +218,8 @@ export interface Order {
 
 // ───────────────────────── Purchasing ─────────────────────────
 
-export type PurchaseOrderStatus = "draft" | "sent" | "partially_received" | "received" | "cancelled";
+/** to_validate = what a supplier committed to on the phone, recorded by the voice agent, waiting for the buyer. */
+export type PurchaseOrderStatus = "draft" | "to_validate" | "sent" | "partially_received" | "received" | "cancelled";
 
 export interface PurchaseOrderLine {
   id: Id;
@@ -224,6 +239,10 @@ export interface PurchaseOrder {
   totalHt: number;
   createdAt: IsoDateTime;
   note?: string;
+  pendingValidation?: PendingValidation;
+  submittedAt?: IsoDateTime;
+  validatedAt?: IsoDateTime;
+  validatedBy?: string;
 }
 
 // ───────────────────────── Billing ─────────────────────────

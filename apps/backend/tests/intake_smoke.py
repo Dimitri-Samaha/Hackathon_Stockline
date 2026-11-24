@@ -18,10 +18,11 @@ PAVE = "prd_0018"
 failures: list[str] = []
 
 
-def call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+def call(method: str, path: str, body: dict | None = None, actor: str = "voice_agent") -> tuple[int, dict]:
+    """As the voice agent by default; actor="user" = a person of the team (the only one who can validate)."""
     req = urllib.request.Request(
         BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"content-type": "application/json", "x-actor": "voice_agent", "x-actor-name": "smoke"},
+        headers={"content-type": "application/json", "x-actor": actor, "x-actor-name": "smoke"},
     )  # fmt: skip
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -100,12 +101,57 @@ s, a = call("POST", f"/api/intake/clients/{EQUIV}/change", {"orderId": oid, "pro
 check("ligne retirée", a.get("changed") and len(a["order"]["lines"]) == 1, a)
 s, a = call("POST", f"/api/intake/clients/{EQUIV}/confirm", {"orderId": oid})
 order = get(f"/api/orders/{oid}")
-check("commande confirmée dans l'ERP, tournée attribuée", a.get("confirmed") and order["status"] == "confirmed" and bool(order.get("routeRunId")), a)
-check("résumé à relire au client", "demain" in a.get("summary", ""), a.get("summary"))
+check("commande enregistrée « à valider » : l'agent vocal ne confirme pas", a.get("recorded") and a.get("toValidate") and not a.get("confirmed")
+      and order["status"] == "to_validate" and not order.get("routeRunId"), a)
+check("résumé à relire au client : en attente de validation, il sera prévenu", all(w in a.get("summary", "") for w in ("demain", "attente de validation", "prévenu")), a.get("summary"))
+s, x = call("POST", f"/api/orders/{oid}/validate")
+check("l'agent vocal ne peut pas valider (409)", s == 409 and x["error"]["code"] == "human_validation_required", x)
+s, x = call("POST", f"/api/intake/clients/{EQUIV}/lines", {"items": [{"product": "faisan prêt à cuire", "qty": 1}]})
+check("rappel avant validation : l'ajout va sur la commande à valider", x.get("orderId") == oid and x["order"]["status"] == "to_validate" and len(x["order"]["lines"]) == 2, x.get("order"))
+s, x = call("POST", f"/api/intake/clients/{EQUIV}/change", {"orderId": oid, "product": "faisan", "remove": True})
+s, x = call("POST", f"/api/orders/{oid}/validate", actor="user")
+check("une personne valide : confirmée, tournée attribuée", s == 200 and x["status"] == "confirmed" and bool(x.get("routeRunId")) and bool(x.get("validatedAt")), x.get("status"))
+events = get(f"/api/clients/{EQUIV}/events")
+events = events["items"] if isinstance(events, dict) else events
+check("… et le client est à prévenir (ligne ouverte dans son historique)", any(e["title"].startswith("À prévenir : commande validée") and e.get("status") == "open" for e in events), [e["title"] for e in events[:3]])
 s, a = call("POST", f"/api/intake/clients/{EQUIV}/lines", {"items": [{"product": "faisan prêt à cuire", "qty": 2}]})
-check("rappel : l'ajout va sur la commande déjà confirmée", a.get("orderId") == oid and len(a["order"]["lines"]) == 2, a.get("orderId"))
+order = get(f"/api/orders/{oid}")
+check("rappel : l'ajout va sur la commande déjà validée", a.get("orderId") == oid and len(a["order"]["lines"]) == 2, a.get("orderId"))
+check("… appliqué, et la commande est marquée « modification à valider »", order["status"] == "confirmed" and len(a["order"].get("pendingChanges") or []) == 1
+      and bool((order.get("pendingValidation") or {}).get("before")), order.get("pendingValidation"))
+s, a = call("POST", f"/api/intake/clients/{EQUIV}/confirm", {"orderId": oid})
+check("résumé : modification en attente de validation", a.get("toValidate") and not a.get("confirmed") and "Modification enregistrée" in a.get("summary", ""), a.get("summary"))
+s, x = call("POST", f"/api/orders/{oid}/reject", {"reason": "plus de faisan"}, actor="user")
+check("une personne refuse la modification : la commande revient à une ligne", s == 200 and len(x["lines"]) == 1 and not x.get("pendingValidation") and x["status"] == "confirmed", x.get("lines"))
 s, a = call("POST", f"/api/intake/clients/{EQUIV}/change", {"cancel": True})
-check("annulation de la commande", a.get("cancelled") and get(f"/api/orders/{oid}")["status"] == "cancelled", a)
+order = get(f"/api/orders/{oid}")
+check("annulation de la commande par téléphone : appliquée, à valider", a.get("cancelled") and order["status"] == "cancelled" and bool(order.get("pendingValidation")), a)
+s, x = call("POST", f"/api/orders/{oid}/reject", actor="user")
+check("une personne refuse l'annulation : la commande revient, confirmée et sur sa tournée", s == 200 and x["status"] == "confirmed" and bool(x.get("routeRunId")) and not x.get("pendingValidation"), x.get("status"))
+s, x = call("POST", f"/api/orders/{oid}/cancel", actor="user")
+
+print("Ce qui attend la validation compte pour les promesses")
+calls = {(c.get("client") or c.get("supplier"))["name"]: c for c in get("/api/calls")}
+sup_call = next(c for c in calls.values() if c["kind"] == "supplier" and c["productId"] == PAVE)
+later = next(sl["date"] for sl in get(f"/api/intake/clients/{EQUIV}")["delivery"]["slots"] if sl["date"] > tomorrow)
+arrives = next(sl["date"] for sl in get(f"/api/intake/clients/{EQUIV}")["delivery"]["slots"] if sl["date"] >= tomorrow)
+before = get("/api/intake/product", q=PAVE, clientId=EQUIV, date=later).get("available", 0)
+s, a = call("POST", f"/api/calls/{sup_call['id']}/supplier-answer", {"confirmedQty": sup_call["asks"].get("confirmQty") or 50, "date": tomorrow, "extraQty": 90, "extraDate": arrives, "price": 25})
+po_id = (a.get("call", {}).get("outcome") or {}).get("extraPurchaseOrderId")
+after = get("/api/intake/product", q=PAVE, clientId=EQUIV, date=later).get("available", 0)
+check("un fournisseur promet 90 kg au téléphone : bon d'achat « à valider », déjà compté dans ce qu'on peut promettre",
+      s == 200 and get(f"/api/purchase-orders/{po_id}").get("status") == "to_validate" and after >= before + 20, (before, after))
+qty = min(30, after)
+s, a = call("POST", f"/api/intake/clients/{EQUIV}/lines", {"deliveryDate": later, "items": [{"product": PAVE, "qty": qty}]})
+first = a.get("orderId")
+check("un client peut alors commander dessus", result(a, PAVE).get("status") == "added", a.get("results"))
+s, a = call("POST", f"/api/intake/clients/{EQUIV}/confirm", {"orderId": first})
+check("sa commande attend la validation elle aussi", a.get("toValidate") and get(f"/api/orders/{first}")["status"] == "to_validate", a.get("summary"))
+left = get("/api/intake/product", q=PAVE, clientId=NO_SUBST, date=later).get("available", 0)
+check("… et elle compte : le client suivant ne se voit pas promettre les mêmes kilos", abs(left - (after - qty)) < 0.6, (after, qty, left))
+s, x = call("POST", f"/api/purchase-orders/{po_id}/reject", {"reason": "trop cher"}, actor="user")
+gone = get("/api/intake/product", q=PAVE, clientId=NO_SUBST, date=later).get("available", 0)
+check("l'acheteur refuse le bon d'achat : annulé, la promesse suivante retombe", s == 200 and x["status"] == "cancelled" and gone <= max(0, before - qty) + 1e-6, (before, left, gone))
 
 print("Règles de la maison")
 s, a = call("POST", f"/api/intake/clients/{BLOCKED}/lines", {"items": [{"product": "faisan", "qty": 2}]})
@@ -121,7 +167,7 @@ s, a = call("POST", f"/api/intake/clients/{quiet}/lines", {"deliveryDate": tomor
 small = a.get("orderId")
 check("sous le minimum de commande : signalé avant la validation", bool((a.get("order") or {}).get("belowMinimum")), a.get("order"))
 s, a = call("POST", f"/api/intake/clients/{quiet}/confirm", {"orderId": small})
-check("validée avec 18 € de frais de port notés sur la commande", a.get("confirmed") and a.get("deliveryFee") == 18 and "Frais de port" in (get(f"/api/orders/{small}").get("note") or ""), a)
+check("enregistrée avec 18 € de frais de port notés sur la commande", a.get("recorded") and a.get("deliveryFee") == 18 and "Frais de port" in (get(f"/api/orders/{small}").get("note") or ""), a)
 info = get("/api/intake/product", q="lièvre", clientId=NO_SUBST)
 check("« vous avez du lièvre ? » : zéro, avec la raison de l'ERP", info.get("found") and info.get("available") == 0 and "Raison" in info.get("tell", ""), info)
 

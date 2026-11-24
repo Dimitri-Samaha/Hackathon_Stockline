@@ -4,6 +4,12 @@
       │                    │                      │
       └───────cancel───────┴────────cancel────────┘                (deliver also accepted from confirmed)
 
+    draft ──submit──▶ to_validate ──confirm / validate (a person)──▶ confirmed        reject ──▶ cancelled
+
+- The voice agent records, a person validates: its « confirm » only records the order « à valider » (to_validate), and a
+  change it makes on an order already validated is applied but marked `pendingValidation` (what changed, what it was
+  before) until a person validates or refuses it. An order « à valider » counts as committed for planning (stock
+  reserved, promises, shortages): what waits for validation holds for whatever else waits for validation.
 - confirm reserves stock (reservation is computed from order statuses, see stock.py) and puts the
   order on a route run.
 - deliver consumes lots FEFO and writes stock movements.
@@ -15,22 +21,28 @@ from __future__ import annotations
 import uuid
 
 from app import crud
-from app.core.activity import Ctx, log_event, now, today
+from app.core.activity import Ctx, log_event, needs_person, now, today
 from app.core.db import Doc, per_data_version, transactional
 from app.core.listing import Key, ListQuery, apply_sort, count_by, respond, split_set, sum_of
 from app.core.errors import bad_request, conflict
-from app.core.utils import add_days, collate_key, de, fmt_eur, fr_day, fr_num, js_str, normalize, round2, round3, total
-from app.services import clients, invoices, pricing, routing
+from app.core.utils import add_days, collate_key, compact, de, fmt_eur, fr_day, fr_num, js_str, normalize, round2, round3, total
+from app.services import client_events, clients, invoices, pricing, routing
 from app.services.stock import consume_fefo, fefo_lots, line_qty, stock_levels
 
 STATUS_FR = {
     "draft": "brouillon",
+    "to_validate": "à valider",
     "confirmed": "confirmée",
     "prepared": "préparée",
     "delivered": "livrée",
     "invoiced": "facturée",
     "cancelled": "annulée",
 }
+
+
+def _person_only(ctx: Ctx, what: str) -> None:
+    if needs_person(ctx):
+        raise conflict("human_validation_required", f"Seule une personne peut {what} : l'agent vocal enregistre, il ne valide pas.")
 
 
 def _guard(order: Doc, allowed: list[str], action: str) -> None:
@@ -116,10 +128,18 @@ def list_orders(lq: ListQuery, status: str | None = None, client_id: str | None 
         and (not sources or o.get("source") in sources)
         and (not nq or matches_q(o))
     ]  # fmt: skip
-    rows = [o for o in base if o["status"] in statuses] if statuses else base
+    # « à valider » = the orders waiting for a person, and the validated ones the voice agent changed since
+    flagged = "to_validate" in statuses if statuses else False
+    rows = [o for o in base if o["status"] in statuses or (flagged and o.get("pendingValidation"))] if statuses else base
     rows = apply_sort(rows, lq, ORDER_SORTS)
+
+    def counts() -> dict[str, int]:
+        out = count_by(base, lambda o: o["status"])
+        changed = sum(1 for o in base if o.get("pendingValidation") and o["status"] != "to_validate")
+        return {**out, "to_validate": out.get("to_validate", 0) + changed} if changed else out
+
     return respond(rows, lq, order_summary, lambda: {
-        "counts": count_by(base, lambda o: o["status"]),
+        "counts": counts(),
         "sums": sum_of(rows, totalHt=lambda o: o["totalHt"]),
     })
 
@@ -127,7 +147,7 @@ def list_orders(lq: ListQuery, status: str | None = None, client_id: str | None 
 def order_warnings(order: Doc) -> list[Doc]:
     """Non-blocking business warnings for an order still in progress.
     Stock is checked against availability WITHOUT this order's own reservation."""
-    if order["status"] not in ("draft", "confirmed", "prepared"):
+    if order["status"] not in ("draft", "to_validate", "confirmed", "prepared"):
         return []
     warnings: list[Doc] = []
     client = crud.clients.require(order["clientId"])
@@ -246,7 +266,7 @@ def create_order(ctx: Ctx, input: Doc) -> Doc:
 @transactional
 def update_order(ctx: Ctx, id: str, patch: Doc) -> Doc:
     order = crud.orders.require(id)
-    _guard(order, ["draft", "confirmed"], "modifier")
+    _guard(order, ["draft", "to_validate", "confirmed"], "modifier")
     updated = _save({**order, **patch})
     # A confirmed order moving date must move to the right route run.
     if order["status"] == "confirmed" and patch.get("deliveryDate") and patch["deliveryDate"] != order["deliveryDate"]:
@@ -258,6 +278,7 @@ def update_order(ctx: Ctx, id: str, patch: Doc) -> Doc:
         what.append(f"livraison le {patch['deliveryDate']}")
     if "note" in patch:
         what.append("note")
+    flag_pending(ctx, id, f"Commande modifiée ({', '.join(what)})", snapshot(order))
     log_event(ctx, "order.updated", "order", id, f"Commande {order['number']} modifiée ({', '.join(what)})")
     return order_detail(id)
 
@@ -265,10 +286,11 @@ def update_order(ctx: Ctx, id: str, patch: Doc) -> Doc:
 @transactional
 def add_line(ctx: Ctx, id: str, input: Doc) -> Doc:
     order = crud.orders.require(id)
-    _guard(order, ["draft", "confirmed"], "ajouter une ligne à")
+    _guard(order, ["draft", "to_validate", "confirmed"], "ajouter une ligne à")
     line = _build_line(order["clientId"], input)
     _save({**order, "lines": [*order["lines"], line]})
     p = crud.products.require(line["productId"])
+    flag_pending(ctx, id, f"{js_str(line['qty'])} {p['unit']} de {p['name']} ajouté(s)", snapshot(order))
     log_event(ctx, "order.line_added", "order", id, f"{js_str(line['qty'])} {p['unit']} de {p['name']} ajouté(s) à {order['number']}")
     return order_detail(id)
 
@@ -281,7 +303,7 @@ def update_line(ctx: Ctx, id: str, line_id: str, patch: Doc) -> Doc:
         raise bad_request("unknown_line", f"Ligne {line_id} introuvable sur {order['number']}")
     # Once picked, only the prepared quantity and the note can change.
     only_prep = all(k in ("preparedQty", "note") for k in patch)
-    _guard(order, ["draft", "confirmed", "prepared"] if only_prep else ["draft", "confirmed"], "modifier une ligne de")
+    _guard(order, ["draft", "to_validate", "confirmed", "prepared"] if only_prep else ["draft", "to_validate", "confirmed"], "modifier une ligne de")
     updated = {**line, **patch}
     if patch.get("productId") and patch["productId"] != line["productId"]:
         rebuilt = _build_line(order["clientId"], {"productId": patch["productId"], "qty": patch.get("qty", line["qty"]), "unitPrice": patch.get("unitPrice")})
@@ -293,6 +315,7 @@ def update_line(ctx: Ctx, id: str, line_id: str, patch: Doc) -> Doc:
     updated["unitPrice"] = round2(updated["unitPrice"])
     _save({**order, "lines": [updated if l["id"] == line_id else l for l in order["lines"]]})
     p = crud.products.get(updated["productId"])
+    flag_pending(ctx, id, f"Ligne {p['name'] if p else updated['productId']} modifiée ({js_str(updated['qty'])} {p['unit'] if p else ''})", snapshot(order))
     log_event(ctx, "order.line_updated", "order", id, f"Ligne {p['name'] if p else updated['productId']} modifiée sur {order['number']}")
     return order_detail(id)
 
@@ -300,34 +323,159 @@ def update_line(ctx: Ctx, id: str, line_id: str, patch: Doc) -> Doc:
 @transactional
 def delete_line(ctx: Ctx, id: str, line_id: str) -> Doc:
     order = crud.orders.require(id)
-    _guard(order, ["draft", "confirmed"], "retirer une ligne de")
+    _guard(order, ["draft", "to_validate", "confirmed"], "retirer une ligne de")
     line = next((l for l in order["lines"] if l["id"] == line_id), None)
     if not line:
         raise bad_request("unknown_line", f"Ligne {line_id} introuvable sur {order['number']}")
-    if order["status"] == "confirmed" and len(order["lines"]) == 1:
-        raise conflict("empty_order", f"Impossible de retirer la dernière ligne de {order['number']} confirmée : annulez la commande")
+    if order["status"] in ("to_validate", "confirmed") and len(order["lines"]) == 1:
+        raise conflict("empty_order", f"Impossible de retirer la dernière ligne de {order['number']} {STATUS_FR[order['status']]} : annulez la commande")
     _save({**order, "lines": [l for l in order["lines"] if l["id"] != line_id]})
     p = crud.products.get(line["productId"])
+    flag_pending(ctx, id, f"{p['name'] if p else line['productId']} retiré", snapshot(order))
     log_event(ctx, "order.line_removed", "order", id, f"{p['name'] if p else line['productId']} retiré de {order['number']}")
     return order_detail(id)
 
 
 @transactional
-def confirm_order(ctx: Ctx, id: str) -> Doc:
-    """draft → confirmed. Warnings never block; they are returned on the detail."""
+def submit_order(ctx: Ctx, id: str) -> Doc:
+    """draft → to_validate: recorded, waiting for a person. It counts as committed for planning (stock reserved,
+    promises, shortages) but is on no route and cannot be prepared until a person validates it."""
     order = crud.orders.require(id)
-    _guard(order, ["draft"], "confirmer")
+    _guard(order, ["draft"], "enregistrer")
     if not order["lines"]:
         raise conflict("empty_order", f"La commande {order['number']} n'a aucune ligne")
-    confirmed = _save({**order, "status": "confirmed", "confirmedAt": now()})
+    _save({**order, "status": "to_validate", "submittedAt": now(), "submittedBy": ctx.actor_name or ctx.actor})
+    detail = order_detail(id)
+    warn = f" — {len(detail['warnings'])} alerte(s)" if detail["warnings"] else ""
+    log_event(ctx, "order.submitted", "order", id,
+              f"Commande {order['number']} enregistrée pour {detail['client']['name']} ({fmt_eur(detail['totalHt'])} HT) : à valider{warn}")  # fmt: skip
+    return detail
+
+
+@transactional
+def confirm_order(ctx: Ctx, id: str) -> Doc:
+    """draft | to_validate → confirmed, by a person. Warnings never block; they are returned on the detail.
+    The voice agent cannot confirm: asked by it, this only records the order « à valider » (submit_order)."""
+    order = crud.orders.require(id)
+    if needs_person(ctx):
+        return order_detail(id) if order["status"] == "to_validate" else submit_order(ctx, id)
+    _guard(order, ["draft", "to_validate"], "confirmer")
+    if not order["lines"]:
+        raise conflict("empty_order", f"La commande {order['number']} n'a aucune ligne")
+    waited = order["status"] == "to_validate"
+    stamp = {"validatedAt": now(), "validatedBy": ctx.actor_name or ctx.actor} if waited else {}
+    confirmed = _save({**order, "status": "confirmed", "confirmedAt": now(), **stamp})
     run_id = routing.attach_order(confirmed)
     if run_id:
         crud.orders.put({**confirmed, "routeRunId": run_id})
     detail = order_detail(id)
     warn = f" — {len(detail['warnings'])} alerte(s)" if detail["warnings"] else ""
     log_event(ctx, "order.confirmed", "order", id,
-              f"Commande {order['number']} confirmée pour {detail['client']['name']} ({fmt_eur(detail['totalHt'])} HT){warn}")  # fmt: skip
+              f"Commande {order['number']} {'validée' if waited else 'confirmée'} pour {detail['client']['name']} ({fmt_eur(detail['totalHt'])} HT){warn}")  # fmt: skip
+    if waited:
+        _tell_client(ctx, crud.orders.require(id), accepted=True)
     return detail
+
+
+# ───────── What the voice agent wrote, waiting for a person ─────────
+
+
+def snapshot(order: Doc) -> Doc:
+    """What a person had validated on an order, kept so that a refused change can be undone."""
+    return {k: order[k] for k in ("status", "lines", "deliveryDate", "note", "routeRunId") if k in order}
+
+
+def pending_count(order: Doc | None) -> int:
+    return len(((order or {}).get("pendingValidation") or {}).get("changes") or [])
+
+
+def flag_pending(ctx: Ctx, order_id: str, text: str, before: Doc | None = None, keep: int | None = None) -> None:
+    """The voice agent changed an order a person had already validated (confirmed or prepared; `before` = snapshot() of
+    it taken before the change). The change is applied, so planning sees it, and the order is marked « modification à
+    valider ». Nothing to do for a draft or an order « à valider »: the whole order waits for a person anyway.
+    Every write below calls it (whatever path the agent took, the order is marked); a service that makes several writes
+    for one request of the caller passes `keep` = pending_count() before them, so that its own sentence replaces theirs."""
+    if not needs_person(ctx) or not text:
+        return
+    o = crud.orders.get(order_id)
+    if not o:
+        return
+    pending = o.get("pendingValidation")
+    if not pending:
+        if ((before or {}).get("status") or o["status"]) not in ("confirmed", "prepared"):
+            return
+        pending = compact({"since": now(), "by": ctx.actor_name or "Agent vocal", "changes": [], "before": before})
+    earlier = pending["changes"] if keep is None else pending["changes"][:keep]
+    _save({**o, "pendingValidation": {**pending, "changes": [*earlier, text[:1].upper() + text[1:]]}})
+
+
+def _tell_client(ctx: Ctx, order: Doc, accepted: bool, changes: list[str] | None = None) -> None:
+    """The agent told the caller he would hear from us once a person had decided: leave that message to pass on in the
+    client's history (open until someone has told him). The ERP sends nothing by itself."""
+    client = crud.clients.get(order["clientId"])
+    if not client:
+        return
+    verdict = "validée" if accepted else "refusée"
+    what = "modification" if changes else "commande"
+
+    def said(l: Doc) -> str:
+        p = crud.products.get(l["productId"]) or {"name": l["productId"], "unit": ""}
+        return f"{fr_num(line_qty(l))} {p['unit']} de {p['name']}"
+
+    detail = " ; ".join(changes) if changes else ", ".join(said(l) for l in order["lines"]) or "aucune ligne"
+    client_events.create_client_event(ctx, client["id"], {
+        "type": "note",
+        "title": f"À prévenir : {what} {verdict} ({order['number']})",
+        "description": f"{what.capitalize()} pour la livraison du {fr_day(order['deliveryDate'])} {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
+                       "L'agent vocal a dit au client qu'il serait prévenu : le lui confirmer.",
+        "status": "open", "orderId": order["id"], "tags": ["a-prevenir", "validation"],
+    })  # fmt: skip
+
+
+@transactional
+def validate_order(ctx: Ctx, id: str) -> Doc:
+    """POST /api/orders/{id}/validate — a person accepts what the voice agent recorded: an order « à valider » is
+    confirmed; a change made by the agent on an order already validated is kept. The client is to be told."""
+    _person_only(ctx, "valider une commande")
+    order = crud.orders.require(id)
+    if order["status"] == "to_validate":
+        return confirm_order(ctx, id)
+    pending = order.get("pendingValidation")
+    if not pending:
+        raise conflict("nothing_to_validate", f"Rien à valider sur la commande {order['number']}")
+    kept = _save({**{k: v for k, v in order.items() if k != "pendingValidation"}, "validatedAt": now(), "validatedBy": ctx.actor_name or ctx.actor})
+    log_event(ctx, "order.validated", "order", id, f"Modification de {order['number']} validée : {' ; '.join(pending['changes'])}")
+    _tell_client(ctx, kept, accepted=True, changes=pending["changes"])
+    return order_detail(id)
+
+
+@transactional
+def reject_order(ctx: Ctx, id: str, reason: str | None = None) -> Doc:
+    """POST /api/orders/{id}/reject — a person refuses what the voice agent recorded: an order « à valider » is
+    cancelled; a change made by the agent is undone (the order goes back to what it was). The client is to be told."""
+    _person_only(ctx, "refuser une commande")
+    order = crud.orders.require(id)
+    pending = order.get("pendingValidation")
+    why = f" ({reason})" if reason else ""
+    if order["status"] == "to_validate":
+        refused = _save({**order, "status": "cancelled", "rejectedAt": now(), "rejectedBy": ctx.actor_name or ctx.actor})
+        log_event(ctx, "order.rejected", "order", id, f"Commande {order['number']} refusée{why} : annulée")
+        _tell_client(ctx, refused, accepted=False)
+        return order_detail(id)
+    if not pending:
+        raise conflict("nothing_to_validate", f"Rien à valider sur la commande {order['number']}")
+    before = pending.get("before")
+    if not before:
+        raise conflict("cannot_undo", f"La modification de {order['number']} ne peut pas être défaite automatiquement : corrigez la commande, puis validez")
+    rest = {k: v for k, v in order.items() if k not in ("pendingValidation", "note", "routeRunId")}
+    restored = _save({**rest, **before})
+    if restored["status"] == "confirmed":  # an order the agent had cancelled left its route: put it back
+        run_id = routing.attach_order(restored)
+        if run_id:
+            crud.orders.put({**restored, "routeRunId": run_id})
+    log_event(ctx, "order.rejected", "order", id, f"Modification de {order['number']} refusée{why} : la commande revient à ce qu'elle était")
+    _tell_client(ctx, crud.orders.require(id), accepted=False, changes=pending["changes"])
+    return order_detail(id)
 
 
 @transactional
@@ -375,11 +523,12 @@ def invoice_from_order(ctx: Ctx, id: str) -> Doc:
 
 @transactional
 def cancel_order(ctx: Ctx, id: str) -> Doc:
-    """draft|confirmed|prepared → cancelled. The reservation disappears with the status; the stop leaves its run."""
+    """draft|to_validate|confirmed|prepared → cancelled. The reservation disappears with the status; the stop leaves its run."""
     order = crud.orders.require(id)
-    _guard(order, ["draft", "confirmed", "prepared"], "annuler")
+    _guard(order, ["draft", "to_validate", "confirmed", "prepared"], "annuler")
     cancelled = _save({**order, "status": "cancelled"})
     routing.detach_order(cancelled)
     crud.orders.put({k: v for k, v in cancelled.items() if k != "routeRunId"})
+    flag_pending(ctx, id, "Commande annulée", snapshot(order))
     log_event(ctx, "order.cancelled", "order", id, f"Commande {order['number']} annulée")
     return order_detail(id)

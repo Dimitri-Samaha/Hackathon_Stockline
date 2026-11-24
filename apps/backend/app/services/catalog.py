@@ -62,7 +62,7 @@ def product_detail(id: str) -> Doc:
     for o in orders_newest_first():  # newest delivery first: stop at the 30-day window
         if o["deliveryDate"] <= since:
             break
-        if o["status"] in ("draft", "cancelled") or o["deliveryDate"] > today():
+        if o["status"] in ("draft", "to_validate", "cancelled") or o["deliveryDate"] > today():
             continue
         for l in o["lines"]:
             if l["productId"] != id:
@@ -128,7 +128,7 @@ def supplier_detail(id: str) -> Doc:
         if po["status"] in ("sent", "partially_received"):
             stats["openCount"] += 1
             stats["openTotal"] += po["totalHt"]
-        if po["status"] == "draft":
+        if po["status"] in ("draft", "to_validate"):
             stats["draftCount"] += 1
         elif po["status"] != "cancelled":
             stats["doneCount"] += 1

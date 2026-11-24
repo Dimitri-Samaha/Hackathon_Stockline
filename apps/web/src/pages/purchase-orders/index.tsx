@@ -4,12 +4,13 @@ import { useMemo } from "react";
 import { ShoppingBasket } from "lucide-react";
 import type { PurchaseOrderStatus } from "@kit/shared";
 import { usePurchaseOrdersPage, useSuppliers } from "@/lib/queries";
-import { Select } from "@/ui";
+import { Badge, Select } from "@/ui";
 import { DocumentListPage, useDocListFilters, type DocRow } from "@/features/document/list";
 
 const STATUS_TABS = [
   { id: "", label: "Toutes" },
   { id: "draft", label: "Brouillons" },
+  { id: "to_validate", label: "À valider" }, // what a supplier committed to on the phone, recorded by the voice agent
   { id: "sent", label: "Envoyées" },
   { id: "partially_received", label: "Partielles" },
   { id: "received", label: "Reçues" },
@@ -25,6 +26,7 @@ export default function PurchaseOrdersPage() {
   const rows = useMemo<DocRow[] | undefined>(() => data?.items.map((p) => ({
     id: p.id, number: p.number, partnerName: p.supplierName, date: p.expectedDate, lineCount: p.lineCount, totalHt: p.totalHt, status: p.status,
     late: OPEN.includes(p.status) && p.expectedDate < f.today,
+    partnerExtra: p.pendingValidation ? <Badge tone="warning">Modification à valider</Badge> : undefined,
   })), [data, f.today]);
   const supplierOptions = useMemo(() => (suppliers ?? []).map((s) => ({ value: s.id, label: s.name, hint: s.city })), [suppliers]);
 

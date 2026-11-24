@@ -42,6 +42,10 @@ function PurchaseOrderView({ po }: { po: PurchaseOrderDetail }) {
 
   const send = useApiMutation(() => api.purchaseOrders.send(po.id), { success: (d) => `${d.number} envoyée à ${d.supplier.name}`, invalidate: INVALIDATE });
   const cancel = useApiMutation(() => api.purchaseOrders.cancel(po.id), { success: (d) => `${d.number} annulée`, invalidate: INVALIDATE });
+  // The voice agent records what a supplier commits to on the phone; the buyer validates (sends) or refuses it.
+  const validate = useApiMutation(() => api.purchaseOrders.validate(po.id), { success: (d) => `${d.number} validée : fournisseur à prévenir`, invalidate: INVALIDATE });
+  const reject = useApiMutation(() => api.purchaseOrders.reject(po.id), { success: (d) => `${d.number} : refusé, fournisseur à prévenir`, invalidate: INVALIDATE });
+  const [armReject, setArmReject] = useArm();
   const receive = useApiMutation(
     async (lines: { lineId: string; receivedQty: number }[]) => {
       const d = await api.purchaseOrders.receive(po.id, { lines });
@@ -71,8 +75,10 @@ function PurchaseOrderView({ po }: { po: PurchaseOrderDetail }) {
   const progress = ordered > 0 ? receivedValue / ordered : 0;
   const open = po.status === "sent" || po.status === "partially_received";
   const late = open && po.expectedDate < today;
-  const busy = send.isPending || cancel.isPending || receive.isPending;
+  const busy = send.isPending || cancel.isPending || receive.isPending || validate.isPending || reject.isPending;
   const empty = po.lines.length === 0;
+  const waiting = po.status === "to_validate" || !!po.pendingValidation;
+  const what = po.pendingValidation ? "la modification" : "la commande";
   const n = po.lines.length;
 
   const actions = receiving ? (
@@ -84,7 +90,18 @@ function PurchaseOrderView({ po }: { po: PurchaseOrderDetail }) {
     </>
   ) : (
     <>
-      {po.status === "draft" || open ? (
+      {waiting ? (
+        <>
+          <Button variant="danger" icon={Ban} loading={reject.isPending} disabled={busy && !reject.isPending}
+            onClick={() => (armReject ? reject.mutate(undefined) : setArmReject(true))}>
+            {armReject ? "Confirmer le refus" : `Refuser ${what}`}
+          </Button>
+          <Button variant="primary" icon={Check} loading={validate.isPending} disabled={busy || empty} onClick={() => validate.mutate(undefined)}>
+            Valider {what}
+          </Button>
+        </>
+      ) : null}
+      {!waiting && (po.status === "draft" || open) ? (
         <Button variant="danger" icon={Ban} loading={cancel.isPending} disabled={busy && !cancel.isPending}
           onClick={() => (armCancel ? cancel.mutate(undefined) : setArmCancel(true))}>
           {armCancel ? "Confirmer l'annulation" : "Annuler"}
@@ -94,7 +111,7 @@ function PurchaseOrderView({ po }: { po: PurchaseOrderDetail }) {
         <Button variant="primary" icon={Send} loading={send.isPending} disabled={busy || empty} title={empty ? "Ajoutez au moins une ligne" : undefined}
           onClick={() => send.mutate(undefined)}>Envoyer</Button>
       ) : null}
-      {open ? <Button variant="primary" icon={PackageCheck} disabled={busy} onClick={startReceive}>Réceptionner</Button> : null}
+      {open && !waiting ? <Button variant="primary" icon={PackageCheck} disabled={busy} onClick={startReceive}>Réceptionner</Button> : null}
     </>
   );
 
@@ -120,7 +137,21 @@ function PurchaseOrderView({ po }: { po: PurchaseOrderDetail }) {
             />
           }
           main={<>
-            {po.status === "draft" || open ? <WarningList warnings={doc.warnings} /> : null}
+            {waiting ? (
+              <Section title="À valider" count={po.pendingValidation?.changes.length}>
+                <div className="flex flex-col gap-1.5 rounded-[4px] border border-warning/40 bg-warning/[.06] px-3 py-2.5 text-[13px] leading-snug">
+                  {po.pendingValidation ? (
+                    <>
+                      <span>Modifiée par {po.pendingValidation.by} sur la parole du fournisseur : le changement est appliqué, il attend votre validation. Refuser remet la commande comme avant.</span>
+                      <ul className="list-disc pl-5">{po.pendingValidation.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                    </>
+                  ) : (
+                    <span>Enregistrée par l'agent vocal sur la parole du fournisseur : elle compte déjà dans ce qu'on peut promettre aux clients, mais n'est pas envoyée tant qu'elle n'est pas validée.</span>
+                  )}
+                </div>
+              </Section>
+            ) : null}
+            {po.status === "draft" || po.status === "to_validate" || open ? <WarningList warnings={doc.warnings} /> : null}
             <LinesTable
               doc={doc}
               products={products}
@@ -206,7 +237,7 @@ function LotsSection({ po, createdLotIds, today }: { po: PurchaseOrderDetail; cr
 
 /** Related documents: the other recent purchase orders at this supplier (open ones first). */
 function OtherOrders({ current, orders }: { current: Id; orders?: PurchaseOrderSummary[] }) {
-  const rank = (s: string) => (s === "draft" ? 0 : s === "sent" || s === "partially_received" ? 1 : 2);
+  const rank = (s: string) => (s === "draft" || s === "to_validate" ? 0 : s === "sent" || s === "partially_received" ? 1 : 2);
   const list = (orders ?? []).filter((o) => o.id !== current)
     .sort((a, b) => rank(a.status) - rank(b.status) || b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
   if (!list.length) return null;

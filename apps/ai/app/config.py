@@ -30,6 +30,7 @@ class LLMSettings:
     base_url: str  # empty → the provider's public endpoint
     effort: str  # anthropic only: low | medium | high
     call_model: str = ""  # model for outbound calls (short prompt, narrow dialogue); empty → same as `model`
+    call_thinking: str = ""  # anthropic, during calls: "disabled" = the model answers without thinking first; empty = its default
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,8 @@ class Settings:
     fiche_model: str = ""  # model that reads the call afterwards; empty → the call model (fast, off the voice path anyway)
     fiche_idle_seconds: float = 45.0  # a call with no new turn for that long is considered over
     coach: bool = True  # during a call a second agent reads each turn against the fiche and gives advice (COACH=0: off)
-    coach_to_agent: bool = True  # the advice is also whispered to the voice agent before its next turn (COACH_TO_AGENT=0: shown on the page only)
+    coach_to_agent: bool = True  # the advice also reaches the voice agent, as « what a colleague tells you » in its brief (COACH_TO_AGENT=0: shown on the page only)
+    coach_live: bool = False  # COACH_LIVE=1: the advice is ALSO added as a note to each sentence of the caller (measured: the model then thinks 2 to 4 s before most answers)
     coach_model: str = ""  # model of the coach; empty → the call model (it must answer within a turn)
 
 
@@ -89,6 +91,10 @@ settings = Settings(
         effort=env("LLM_EFFORT", "low"),
         # Outbound calls run on a short prompt and a narrow dialogue: the fastest model is enough (measured in DECISIONS.md).
         call_model=env("CALL_LLM_MODEL", "claude-haiku-5-5" if env("LLM_PROVIDER", "mock").lower() == "anthropic" else ""),
+        # CALL_LLM_THINKING=disabled: the call model answers without thinking first. Measured (24/11): every turn under a
+        # second, but the rules of a call are less well kept (it gave away its maximum price, did not hang up on the wrong
+        # person). Left to the model by default; the prompt is kept simple enough for it to think little (DECISIONS.md).
+        call_thinking={"adaptive": "", "on": "", "default": ""}.get(env("CALL_LLM_THINKING").lower(), env("CALL_LLM_THINKING").lower()),
     ),
     stt=STTSettings(
         provider=env("STT_PROVIDER", "mock").lower(),
@@ -115,5 +121,6 @@ settings = Settings(
     fiche_idle_seconds=float(env("FICHE_IDLE_SECONDS", "45")),
     coach=env("COACH", "1") != "0",
     coach_to_agent=env("COACH_TO_AGENT", "1") != "0",
+    coach_live=env("COACH_LIVE", "0") == "1",
     coach_model=env("COACH_LLM_MODEL"),
 )

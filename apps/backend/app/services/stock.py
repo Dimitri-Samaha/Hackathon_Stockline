@@ -1,9 +1,12 @@
 """Stock: lots (FEFO), computed stock levels, movements, manual adjustments.
 
     onHand    = Σ lot.qtyRemaining
-    reserved  = Σ (preparedQty ?? qty) of lines of orders in status confirmed | prepared
+    reserved  = Σ (preparedQty ?? qty) of lines of orders in status to_validate | confirmed | prepared
     available = onHand − reserved
-    incoming  = Σ (qty − receivedQty) of purchase orders sent | partially_received
+    incoming  = Σ (qty − receivedQty) of purchase orders to_validate | sent | partially_received
+
+« à valider » (to_validate) = recorded by the voice agent, waiting for a person: it counts like the validated ones, so
+that what waits for validation holds for whatever else waits for validation (an order promised on a supplier's word).
 """
 
 from __future__ import annotations
@@ -18,7 +21,8 @@ from app.core.listing import Key, ListQuery, apply_sort, respond, sort_rows
 from app.core.errors import bad_request
 from app.core.utils import add_days, cmp, collate_key, js_str, normalize, round3, sort_by
 
-RESERVING_STATUSES = {"confirmed", "prepared"}
+RESERVING_STATUSES = {"to_validate", "confirmed", "prepared"}
+INCOMING_STATUSES = {"to_validate", "sent", "partially_received"}
 
 
 def line_qty(line: Doc) -> float:
@@ -77,7 +81,7 @@ def _compute_levels(exclude_order_id: str | None) -> dict[str, Doc]:
         for line in order["lines"]:
             get(line["productId"])["reserved"] += line_qty(line)
     for po in crud.purchase_orders.rows.values():
-        if po["status"] not in ("sent", "partially_received"):
+        if po["status"] not in INCOMING_STATUSES:
             continue
         for line in po["lines"]:
             get(line["productId"])["incoming"] += max(0, line["qty"] - line["receivedQty"])

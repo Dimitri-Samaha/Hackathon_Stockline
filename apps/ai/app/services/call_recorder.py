@@ -57,6 +57,22 @@ def describe(conv) -> dict:
     return {"direction": "inbound", "purpose": "order" if intake is not None else "other"}
 
 
+def person(conv) -> dict | None:
+    """For the coach: who is on the line (the contact of the outbound call, or the caller recognised by his number or his
+    name, not always the first contact of the fiche) and what this call is (its purpose and what the ERP prepared for
+    it, as the agent has it), so the advice never fights the mission."""
+    from app.agent.call_types import voice_call_for  # the kind of call knows what the agent may do in it
+
+    call, intake = getattr(conv, "call", None), getattr(conv, "intake", None)
+    who = (call.get("supplier" if call.get("kind") == "supplier" else "client") if call else None) or {}
+    if not who and intake:
+        brief = intake.get("brief") or {}
+        who = brief.get("client") or brief.get("supplier") or {}
+    vc = voice_call_for(call, intake)
+    out = {"name": who.get("contact"), "role": who.get("role"), "speaks": who.get("speaks"), "call": vc.coach_context() if vc else None}
+    return {k: v for k, v in out.items() if v} or None
+
+
 class CallRecorder:
     def __init__(self) -> None:
         self.key: str | None = None  # the record being written (None: no call in progress)
@@ -93,9 +109,10 @@ class CallRecorder:
             self.closing = True
 
     def listen(self, conv) -> None:
-        """The other party just spoke and the session knows who he is: the coach reads the call so far against his fiche."""
+        """A turn just ended and the session knows who the call is with: the coach reads the call so far against his fiche,
+        while our answer is being said and he talks. Its advice is ready for our next answer."""
         if self.key:
-            self.coach.listen(describe(conv), self.turns)
+            self.coach.listen(describe(conv), self.turns, person(conv))
 
     # ── writing ──
 

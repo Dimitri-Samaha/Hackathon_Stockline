@@ -62,6 +62,11 @@ class TurnTimings(WireModel):
     llm_total_ms: int | None = None
     tts_first_byte_ms: int | None = None
     total_ms: int | None = Field(None, description="End of caller speech → first agent audio byte")
+    # Voice turns: what the model was sent and wrote (a turn whose output is far longer than what was said was thinking)
+    llm_input_tokens: int | None = None
+    llm_output_tokens: int | None = None
+    llm_cached_tokens: int | None = None  # read from the provider's prompt cache
+    hesitated: bool | None = None  # the first sound was « Euh… », said by the session because the model was still thinking
 
 
 # ── Stream events ──

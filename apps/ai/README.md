@@ -110,7 +110,7 @@ Implement one interface from `clients/base.py` in a new file, then add a `case` 
 | **Deepgram** | `nova-3`, `language=fr`, keyterms from the hint | | REST `/v1/listen`; live WS in `transcribe_stream` | webm/opus as is |
 | **Soniox** | `stt-rt-v6`, `language_hints: ["fr"]`, `context.terms` | | real-time WS (also for push-to-talk) | webm/opus as is (`audio_format: auto`) |
 | **Gradium** | `default`, `json_config.language = fr`, keyword boosting | `default`, French voice | REST, NDJSON streams | STT: webm re-wrapped to Ogg/Opus (`clients/audio.py`, no re-encode); Safari mp4 refused. TTS: PCM → mp3 on the fly |
-| **ElevenLabs** | | `eleven_flash_v2_5`, `language_code=fr` | REST `/stream` | mp3 |
+| **ElevenLabs** | | `eleven_v4_turbo` (text-to-dialogue), repli `eleven_flash_v2_5` ; `language_code=fr` | REST `/stream` | mp3 |
 | **OpenAI** | `gpt-4o-mini-transcribe` | `gpt-4o-mini-tts` | REST | webm / mp3 |
 
 - **Every TTS returns `audio/mpeg`**: the web player streams mp3 through MediaSource and plays a turn's sentences as one
@@ -218,7 +218,7 @@ if jev:
 | `STT_LANGUAGE` | fr | language of the caller |
 | `MOCK_STT_TEXT` | "Bonjour, il vous reste du bar ?" | what the mock STT "hears" whatever is said (`POST /stt` and `/command` use the `x-mock-text` header instead when given, WS `/voice` the `hint` of `audio_start`) |
 | `TTS_PROVIDER` | mock | `elevenlabs` \| `gradium` \| `openai` \| `mock` |
-| `TTS_API_KEY` / `TTS_MODEL` / `TTS_VOICE` | per provider | elevenlabs `eleven_flash_v2_5` / `JBFqnCBsd6RMkjVDRZzb`; gradium `default` / `F7Iib4MAyHIRed0x` (Armand, fr-FR); openai `gpt-4o-mini-tts` / `alloy` |
+| `TTS_API_KEY` / `TTS_MODEL` / `TTS_VOICE` | per provider | elevenlabs `eleven_v4_turbo` / `OOiDJrD1goukqfTpiySr` (French; falls back to `eleven_flash_v2_5` / `JBFqnCBsd6RMkjVDRZzb`); gradium `default` / `F7Iib4MAyHIRed0x` (Armand, fr-FR); openai `gpt-4o-mini-tts` / `alloy` |
 | `TTS_LANGUAGE` | fr | elevenlabs `language_code` (Gradium / OpenAI follow the voice) |
 
 ## Ideas to make it smarter, faster, more natural

@@ -38,17 +38,30 @@ Sans clé de modèle (`LLM_PROVIDER=mock`), l'appel est enregistré et rattaché
 
 ## Le conseiller en direct
 
-Pendant l'appel, un second agent écoute sans jamais parler sur la ligne. Chaque fois que l'interlocuteur finit une phrase, il
-reçoit sa fiche relation complète (notes de la maison, lignes apprises, leviers calculés avec leurs chiffres) et la
-conversation, et répond par deux conseils au plus pour le tour suivant, ou par rien quand l'appel se passe bien. Chaque conseil
+Pendant l'appel, un second agent écoute sans jamais parler sur la ligne. Chaque fois que notre côté a fini de répondre (phrase
+d'accueil comprise), il reçoit la fiche relation complète (notes de la maison, lignes apprises, leviers calculés avec leurs
+chiffres), la personne qui est réellement en ligne, ce que l'agent a le droit de proposer dans cet appel, et la
+conversation. Il répond par deux conseils au plus pour la prochaine réponse, ou par rien quand l'appel se passe bien. Chaque conseil
 a un type (relation, vente, négociation, attention) et sa raison : une ligne de la fiche ou la phrase qui vient d'être dite.
 
 - **Sur la page Voix**, un bandeau « Conseiller » sous la conversation affiche les deux derniers conseils. Avant la première
   phrase, il affiche « à savoir avant de décrocher ».
-- **À l'agent vocal**, le conseil est glissé en note avec la phrase suivante de l'interlocuteur. L'agent ne le suit que s'il
-  est compatible avec ses règles. `COACH_TO_AGENT=0` le coupe : le conseil reste affiché, l'agent ne le reçoit plus.
-- **Aucune latence ajoutée** : le conseiller réfléchit en parallèle de la réponse de l'agent et n'est jamais attendu par un
-  tour. Son conseil arrive donc pour le tour d'après, comme celui d'un vrai coach à l'oreillette.
+- **À l'agent vocal, quand il décroche** (prise de commande, fournisseur qui appelle) : les quatre derniers conseils entrent
+  dans sa fiche d'appel, sous le titre « Ce que te glisse un collègue qui connaît bien cette personne », relue à chaque tour
+  (`coach_brief()` dans `agent/voice.py`). Il s'en sert comme du reste de ce qu'il sait d'elle : avec ses mots, une fois, sans
+  dire d'où ça vient ; sa mission et ses règles passent avant. `COACH_TO_AGENT=0` le coupe : le conseil reste affiché, l'agent
+  ne le reçoit plus.
+- **Pas quand c'est lui qui appelle** (rupture, fournisseur) : ces appels suivent ce que l'ERP a préparé, et un conseil en plus
+  les faisait dévier (sept scénarios réussis sur dix au lieu de huit : chez le fournisseur, l'agent demandait des volumes en
+  plus et n'enregistrait pas la réponse). Le conseiller y reste affiché pour les personnes qui suivent l'appel. Le réglage
+  est par type d'appel : `coach_kinds` dans `agent/call_types.py`.
+- **Essayé puis abandonné : une note à chaque phrase de l'interlocuteur.** Le modèle réfléchissait alors 2 à 4 secondes avant de
+  répondre (premier son médian 3,3 s, dix tours sur douze au-dessus de 2 s). `COACH_LIVE=1` la remet, pour comparer.
+- **Aucune latence ajoutée** : le conseiller réfléchit pendant que la réponse de l'agent est dite et que l'interlocuteur
+  parle, et n'est jamais attendu par un tour. Son conseil est donc écrit avant la phrase suivante de l'interlocuteur : on lui
+  demande ce qui reste vrai quoi qu'il dise, ou un conseil conditionnel (« s'il reparle du prix… »).
+- **Il ne répète pas ce que l'agent fait déjà seul** (vérifier le stock, demander le numéro de bon, relire avant de valider) :
+  il apporte ce que l'agent ne peut pas deviner, tiré de la fiche.
 - **Deux publics** : conseiller de l'agent (il ne peut rien accorder : les conseils de négociation disent quoi tenir, quoi
   faire préciser et quoi transmettre au commercial) ou conseiller d'un commercial (`audience: "sales"` : il peut négocier,
   les conseils donnent jusqu'où aller avec les chiffres de marge). Le second sert par `POST /ai/coach/advise`.
@@ -83,9 +96,9 @@ a un type (relation, vente, négociation, attention) et sa raison : une ligne de
 | `apps/backend/app/services/fiche_store.py` | les lignes apprises, lues par les fiches d'appel |
 | `apps/ai/app/services/call_recorder.py` | l'enregistreur branché sur la session vocale |
 | `apps/ai/app/services/fiche_analyst.py` | le prompt de l'analyste, la lecture de l'historique, le rattrapage au démarrage |
-| `apps/ai/app/services/coach.py` | le conseiller en direct : son prompt, le flux vers la page, la note à l'agent |
+| `apps/ai/app/services/coach.py` | le conseiller en direct : son prompt, le flux vers la page, ce qu'il passe à l'agent |
 | `apps/web/src/features/fiche/fiche.tsx` | l'onglet |
-| `apps/web/src/features/fiche/coach.tsx` | le bandeau « Conseiller » de la page Voix |
+| `apps/web/src/features/fiche/coach-band.tsx` | le bandeau « Conseiller » de la page Voix |
 
 Tests : `make smoke-fiches` (36 vérifications sur l'ERP, sans modèle, remet les données à zéro avant et après) et
 `apps/ai/tests/test_fiches.py`, `apps/ai/tests/test_coach.py`.
@@ -99,6 +112,7 @@ Tests : `make smoke-fiches` (36 vérifications sur l'ERP, sans modèle, remet le
 | `FICHE_IDLE_SECONDS` | `45` | silence après lequel un appel est considéré comme terminé |
 | `COACH` | `1` | `0` : pas de conseiller pendant les appels |
 | `COACH_TO_AGENT` | `1` | `0` : les conseils sont affichés mais pas glissés à l'agent vocal |
+| `COACH_LIVE` | `0` | `1` : le conseil est aussi glissé en note à chaque phrase de l'interlocuteur (plus lent, voir plus haut) |
 | `COACH_LLM_MODEL` | le modèle des appels | modèle du conseiller |
 
 ## Limites connues

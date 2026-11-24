@@ -186,6 +186,8 @@ export function useVoiceSession() {
         patchTurn(id, (t) => ({ ...t, timings: m.timings, agent: { ...t.agent, done: true, text: t.agent.text || m.text } }));
         if (audioMime.current === MOCK_TTS_MIME && turnHasAudio.current) speak(m.text, id);
         else if (!turnHasAudio.current || !player.current) setActivity((a) => (a === "thinking" ? "idle" : a));
+        // The browser may refuse to play the audio (no click on the page yet): never stay on « L'agent réfléchit ».
+        else window.setTimeout(() => setActivity((a) => (a === "thinking" ? "idle" : a)), 1500);
         audioMime.current = undefined;
         currentTurn.current = undefined;
         break;

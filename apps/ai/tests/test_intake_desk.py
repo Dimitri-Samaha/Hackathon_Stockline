@@ -67,3 +67,19 @@ def test_the_day_the_caller_said_is_read_by_code():
     assert date_said("comme mardi dernier", today) is None
     assert date_said("il m'en faut pour ce matin", today) is None
     assert date_said("le lendemain de la chasse", today) is None
+
+
+def test_the_agent_records_and_a_person_validates():
+    """The voice agent never validates an order: it records it, says it waits for validation and that the caller will be told."""
+    from app.agent import call_prompt
+    from app.agent.intake_prompt import ORDER_RULES
+
+    for rules in (ORDER_RULES, call_prompt.CLIENT_RULES, call_prompt.SUPPLIER_RULES):
+        assert "tu ne valides jamais" in rules
+    assert "en attente de validation" in ORDER_RULES and "on le prévient dès qu'elle est validée" in ORDER_RULES
+    assert "« C'est validé" not in ORDER_RULES and "Je valide ?" not in ORDER_RULES
+    waiting = slim_order({"status": "to_validate", "deliveryLabel": "demain mercredi", "lines": [], "totalHt": 10})
+    assert "en attente de validation" in waiting["status"]
+    changed = slim_order({"status": "confirmed", "deliveryLabel": "demain mercredi", "lines": [], "totalHt": 10, "pendingChanges": ["Ajouté : 2 pièces"]})
+    assert changed["status"] == "validée" and "en attente de validation" in changed["toValidate"]
+    assert "toValidate" not in slim_order({"status": "confirmed", "deliveryLabel": "demain mercredi", "lines": [], "totalHt": 10})

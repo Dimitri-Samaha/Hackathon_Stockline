@@ -94,6 +94,8 @@ def check(sc: dict, call: dict, order: dict | None, said: str, tools: list[str])
     for word in e.get("says", []):
         if plain(word) not in heard:
             fails.append(f"n'a pas dit « {word} »")
+    if e.get("waits") and not any(w in heard for w in ("validation", "valider", "en attente")):
+        fails.append("n'a pas dit que c'est en attente de validation")
     if e.get("saysAny") and not any(plain(w) in heard for w in e["saysAny"]):
         fails.append(f"n'a dit aucun de : {', '.join(e['saysAny'])}")
     for word in e.get("neverSays", []):

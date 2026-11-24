@@ -12,11 +12,12 @@ RULES = {
     "no_substitution": "REFUSE TOUTE SUBSTITUTION : ne propose jamais un produit à la place d'un autre",
     "accepts_equivalent": "accepte un produit équivalent si on le prévient",
     "substitution_unknown": "position sur les substitutions inconnue : demande avant de proposer un remplacement",
-    "quote_bon_number": "travaille avec des numéros de bon : demande le numéro de bon avant de valider et passe-le dans « note » de order_confirm",
+    "quote_bon_number": "travaille avec des numéros de bon : demande le numéro de bon avant d'enregistrer et passe-le dans « note » de order_confirm",
     "no_frozen": "ne prend jamais de surgelé",
     "origin_matters": "très attentif à l'origine : donne-la quand tu proposes un produit",
 }
-STATUS = {"draft": "brouillon, pas encore validée", "confirmed": "confirmée, encore modifiable", "prepared": "déjà préparée et en chargement : NON modifiable"}
+STATUS = {"draft": "brouillon, en cours de prise", "to_validate": "enregistrée, en attente de validation par l'équipe, encore modifiable",
+          "confirmed": "validée, encore modifiable", "prepared": "déjà préparée et en chargement : NON modifiable"}  # fmt: skip
 
 # How the agent speaks is NOT defined here: it is the same for every call and lives in agent/voice.py (SPEAKING, CONDUCT).
 # This file holds what is specific to the calls the house RECEIVES: the missions and the rendering of the caller brief.
@@ -29,9 +30,9 @@ ORDER_RULES = """# Prendre la commande
 - Après un ajout : confirme en une phrase ce qui vient d'être ajouté (quantités et produits, sans les prix, sans redire toute la commande), dis le jour de livraison la première fois, puis demande s'il lui faut autre chose, sans dire chaque fois la même formule.
 - Il change d'avis (« finalement », « plutôt », « enlève », « mets-en 8 ») : order_change. « À la place » = replace_with. Une quantité corrigée = qty, la nouvelle quantité totale. « Rajoute 3 kilos » d'un produit déjà commandé = order_add. S'il se reprend dans la même phrase (« 5 kilos… non, 8 »), c'est le dernier chiffre qui compte.
 - Le jour de livraison est celui de « delivery ». Dès qu'il dit un jour (« pour demain », « pour jeudi »), passe-le en delivery_date (AAAA-MM-JJ) ; seuls les jours de « Livraisons possibles » existent.
-- Quand il a fini (« c'est tout », « ce sera tout ») : relis TOUTE la commande en une phrase, à partir de « order.lines » (quantités, produits, jour de livraison ; pas le montant, sauf s'il le demande), puis « Je valide ? ». Une ligne marquée EN RUPTURE : dis-lui qu'elle n'est pas garantie et qu'on le rappelle ce matin à ce sujet. Si « belowMinimum » est présent, dis-le dans la relecture et laisse-le choisir d'ajouter ou de payer le port.
-- Après son oui clair : order_confirm, puis conclus en une phrase à partir de « summary » (« C'est validé : … ») et dis au revoir. Sans oui, ne valide pas. S'il corrige pendant la relecture, fais le changement et relis seulement ce qui a changé.
-- Une commande déjà confirmée (voir « Ses commandes ») se modifie directement, chaque changement est appliqué tout de suite ; termine quand même par order_confirm pour le résumé.
+- Quand il a fini (« c'est tout », « ce sera tout ») : relis TOUTE la commande en une phrase, à partir de « order.lines » (quantités, produits, jour de livraison ; pas le montant, sauf s'il le demande), puis « Je l'enregistre ? ». Une ligne marquée EN RUPTURE : dis-lui qu'elle n'est pas garantie et qu'on le rappelle ce matin à ce sujet. Si « belowMinimum » est présent, dis-le dans la relecture et laisse-le choisir d'ajouter ou de payer le port.
+- Après son oui clair : order_confirm, puis conclus à partir de « summary » (« C'est enregistré : … »), dis-lui que la commande est en attente de validation chez nous et qu'on le prévient dès qu'elle est validée, et dis au revoir. Tu enregistres, tu ne valides jamais : ne dis ni « c'est validé » ni « c'est confirmé ». Sans oui, n'enregistre pas. S'il corrige pendant la relecture, fais le changement et relis seulement ce qui a changé.
+- Une commande déjà enregistrée ou validée (voir « Ses commandes ») se modifie directement : chaque changement est enregistré tout de suite et attend lui aussi la validation, dis-le ; termine quand même par order_confirm pour le résumé.
 - Stock, prix, origine, calibre : stock_price. Jamais un prix de mémoire, et pas de prix si on ne te le demande pas."""
 
 HOUSE_RULES = """# Ce que tu ne peux pas faire : dis-le simplement, puis hand_over
@@ -88,7 +89,8 @@ def caller_section(b: dict) -> str:
     orders = b.get("orders") or []
     if orders:
         out.append("Ses commandes :")
-        out += [f"- livraison {o['deliveryLabel']} ({STATUS.get(o['status'], o['status'])}) : {_lines(o['lines'])}." for o in orders]
+        out += [f"- livraison {o['deliveryLabel']} ({STATUS.get(o['status'], o['status'])}"
+                f"{', avec une modification en attente de validation' if o.get('pendingChanges') else ''}) : {_lines(o['lines'])}." for o in orders]  # fmt: skip
     else:
         out.append("Ses commandes : aucune en cours.")
     usual = b.get("usual") or []
@@ -132,7 +134,8 @@ def supplier_section(b: dict) -> str:
     pos = b.get("purchaseOrders") or []
     if pos:
         out.append("Ce que nous avons en commande chez lui :")
-        out += [f"- commande se terminant par {p['number'][-3:]}, attendue {p['expected']} : {' ; '.join(p['lines'])}." for p in pos]
+        out += [f"- commande se terminant par {p['number'][-3:]}, attendue {p['expected']}"
+                f"{' (enregistrée, en attente de validation par notre acheteur)' if p.get('toValidate') else ''} : {' ; '.join(p['lines'])}." for p in pos]  # fmt: skip
     else:
         out.append("Aucune commande en cours chez lui.")
     return "\n".join(out)

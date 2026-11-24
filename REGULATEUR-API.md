@@ -42,7 +42,12 @@ la re-planification montre que l'appel n'est plus nécessaire (le client est fin
   "price": 25.5,               // prix annoncé ; au-dessus de asks.maxPrice → brouillon à valider, appel "escalated"
   "note": "…" }
 
-// POST /api/calls/{id}/resolve
+// Appelé par l'agent vocal (x-actor: voice_agent), rien n'est final : le bon d'achat est enregistré « à valider »
+// (status to_validate, outcome.toValidate) et compte déjà comme arrivage ; l'acheteur le valide dans l'ERP.
+// Un prix au-dessus du maximum reste un brouillon (outcome.needsValidation), comme avant.
+
+// POST /api/calls/{id}/resolve   — par l'agent vocal : le reliquat est une commande « à valider », le changement sur la
+// commande d'origine est appliqué et marqué pendingValidation ; outcome.summary dit « en attente de validation ».
 { "optionCode": "backorder",   // backorder | partial | substitute | remove — doit figurer dans options[] de la fiche
   "qty": 19.5,                 // optionnel, jamais au-dessus de la quantité de l'option
   "productId": "prd_0014",     // optionnel : quel substitut, s'il y en a plusieurs
@@ -69,7 +74,7 @@ passe à `done`, et le plan est recalculé pour les autres clients.
 
 ## La règle d'allocation
 
-1. Offre par date = stock non encore préparé + commandes d'achat envoyées, à leur date d'arrivée.
+1. Offre par date = stock non encore préparé + commandes d'achat envoyées ou « à valider », à leur date d'arrivée.
 2. Score par client : +3 refuse les substitutions, +2 grand compte, +1 table gastronomique, −1 compte à surveiller.
    À score égal, la livraison la plus proche passe d'abord. Un reliquat déjà promis passe avant tout le monde.
 3. On sert dans l'ordre tant qu'il reste de l'offre à la date voulue.

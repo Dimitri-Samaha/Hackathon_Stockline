@@ -11,7 +11,7 @@ import { fmtDate, fmtNumber, fmtQty, parseDate } from "@/lib/format";
 import { useOnActivity } from "@/lib/queries";
 import { useUrlState } from "@/lib/url-state";
 import {
-  Badge, Button, DataTable, DateLabel, EmptyState, KeyValue, Money, Mono, Page, PageBody, PageHeader, Qty, Section, SidePanel,
+  Badge, Button, DataTable, DateLabel, EmptyState, KeyValue, Money, Mono, Page, PageBody, PageHeader, Qty, SearchInput, Section, Select, SidePanel,
   Stat, StatGrid, StatusDot, Table, TableFrame, TBody, TD, TH, THead, TR, Tabs, toast, type Column, type Tone,
 } from "@/ui";
 
@@ -71,7 +71,7 @@ async function call<T>(method: "GET" | "POST", path: string): Promise<T> {
 
 const STATUS: Record<LineStatus, { label: string; tone: Tone }> = {
   appeler: { label: "À appeler", tone: "destructive" },
-  commander: { label: "Aujourd'hui", tone: "warning" },
+  commander: { label: "À commander", tone: "warning" },
   en_rupture: { label: "Cellule rupture", tone: "violet" },
   a_prevoir: { label: "À prévoir", tone: "info" },
   ok: { label: "Couvert", tone: "success" },
@@ -103,10 +103,19 @@ export default function ForecastPage() {
   const regulars = useQuery({ queryKey: ["forecast", "expected"], queryFn: () => call<ExpectedOrders>("GET", "/forecast/expected-orders"), enabled: tab === "clients" });
   // Any write in the ERP (an order taken by the agent, a purchase order sent during a call) changes the projection.
   useOnActivity(useCallback(() => { void qc.invalidateQueries({ queryKey: ["forecast"] }); }, [qc]));
+  const [q, setQ] = useUrlState("q");
+  const [status, setStatus] = useUrlState("statut");
 
   const s = sheet.data;
   const lines = useMemo(() => (s ? s.suppliers.flatMap((g) => g.lines) : []), [s]);
   const selected = sel ? lines.find((l) => l.productId === sel) : undefined;
+  const groups = useMemo(() => {
+    const needle = q.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const has = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(needle);
+    return (s?.suppliers ?? [])
+      .map((g) => ({ ...g, lines: g.lines.filter((l) => (!status || l.status === status) && (!needle || has(`${l.name} ${l.sku} ${g.supplier.name}`))) }))
+      .filter((g) => g.lines.length > 0);
+  }, [s, q, status]);
   const calls = lines.filter((l) => l.call && l.call.status !== "cancelled").length;
 
   async function plan() {
@@ -134,8 +143,15 @@ export default function ForecastPage() {
     <Page>
       <PageHeader
         title="Prévision"
-        meta={s ? <span className="text-[12px] text-muted-foreground">Achats de 6 h · <span className="capitalize">{fmtDate(s.today)}</span> · {s.asOf}</span> : null}
+        meta={s ? <span className="text-[12px] text-muted-foreground">Achats de 6 h · {fmtDate(s.today)} · {s.asOf}</span> : null}
         tabs={<Tabs<Tab> value={tab as Tab} onChange={setTab} items={TABS.map((t) => ({ ...t, count: t.id === "" ? s?.totals.lines : regulars.data?.waiting }))} />}
+        filters={tab === "clients" ? undefined : (
+          <>
+            <SearchInput value={q} onChange={setQ} placeholder="Produit, fournisseur…" />
+            <Select size="sm" value={status} onChange={setStatus} placeholder="Tous les statuts" className="w-[190px]"
+              options={(Object.keys(STATUS) as LineStatus[]).map((k) => ({ value: k, label: STATUS[k].label }))} />
+          </>
+        )}
         actions={
           <>
             <Button size="sm" icon={Download} onClick={() => window.open(`${API_BASE}/forecast/purchase-sheet.csv`, "_blank")}>Excel</Button>
@@ -156,10 +172,14 @@ export default function ForecastPage() {
               <Stat label="À prévoir sous 2 jours" value={<span className="num">{s?.totals.later ?? "—"}</span>} hint={`${calls} appel${calls > 1 ? "s" : ""} anticipé${calls > 1 ? "s" : ""} dans la file`} />
               <Stat label="Ventes exposées" value={<Money value={s?.totals.valueAtRisk} compact />} hint={s ? `Achats proposés : ${Math.round(s.totals.proposedAmount).toLocaleString("fr-FR")} €` : undefined} />
             </StatGrid>
-            <div className="flex flex-col gap-7 px-5 py-5">
-              {s ? <p className="max-w-[920px] text-[12.5px] text-muted-foreground">{s.method}</p> : null}
+            <div className="flex flex-col gap-9 px-5 py-5">
+              {s && groups.length ? <Legend method={s.method} /> : null}
               {s && !s.suppliers.length ? <EmptyState icon={TrendingUp} title="Rien à commander" description="Stock et arrivages couvrent la demande connue et prévue." /> : null}
-              {(s?.suppliers ?? []).map((g) => (
+              {s && s.suppliers.length && !groups.length ? (
+                <EmptyState icon={TrendingUp} title="Aucune ligne ne correspond" description="Modifiez la recherche ou le statut."
+                  action={<Button size="sm" onClick={() => { setQ(""); setStatus(""); }}>Tout afficher</Button>} />
+              ) : null}
+              {groups.map((g) => (
                 <SupplierBlock key={g.supplier.id ?? g.supplier.name} g={g} today={s!.today} sel={sel} onSelect={(id) => setSel(id === sel ? "" : id)}
                   busy={busy === g.supplier.id} onDraft={() => draft(g)} />
               ))}
@@ -170,6 +190,25 @@ export default function ForecastPage() {
       </PageBody>
       {selected && s ? <LinePanel line={selected} today={s.today} onClose={() => setSel("")} /> : null}
     </Page>
+  );
+}
+
+/** What the seven squares of a line mean. The calculation method is one hover away, not a paragraph on the page. */
+function Legend({ method }: { method: string }) {
+  const item = (cls: string, label: string) => (
+    <span className="flex items-center gap-1.5"><span className={cn("h-3 w-3 rounded-[2px]", cls)} />{label}</span>
+  );
+  return (
+    <div className="-mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-foreground">
+      <span className="font-medium text-secondary-foreground">7 jours</span>
+      {item("bg-destructive", "manque")}
+      {item("bg-warning", "presque vide")}
+      {item("bg-success/70", "couvert")}
+      {item("bg-muted-foreground/25", "pas de vente")}
+      {item("border border-muted-foreground/40", "à commander plus tard")}
+      {item("bg-success/70 ring-1 ring-info ring-offset-1 ring-offset-background", "arrivage")}
+      <span className="ml-auto cursor-help underline decoration-dotted underline-offset-2" title={method}>Méthode de calcul</span>
+    </div>
   );
 }
 
@@ -194,12 +233,12 @@ function SupplierBlock({ g, today, sel, onSelect, busy, onDraft }: {
       id: "short", header: "Rupture prévue", width: 180,
       cell: (l) => l.firstShort ? (
         <span className="flex items-center gap-2 whitespace-nowrap">
-          <span className="capitalize">{when(l.firstShort.date, today)}</span>
+          <span className="inline-block first-letter:uppercase">{when(l.firstShort.date, today)}</span>
           <Qty value={-l.firstShort.qty} unit={l.unit} tone="destructive" />
         </span>
       ) : <span className="text-muted-foreground">—</span>,
     },
-    { id: "orderBy", header: "Commander", width: 120, cell: (l) => <span className={cn("capitalize", l.orderBy && l.orderBy <= today && "font-medium")}>{when(l.orderBy, today)}</span> },
+    { id: "orderBy", header: "Échéance", width: 120, cell: (l) => <span className={cn("inline-block first-letter:uppercase", l.orderBy && l.orderBy <= today && "font-medium")}>{when(l.orderBy, today)}</span> },
     {
       id: "proposed", header: "Proposé", width: 170, hideBelow: 900, numeric: true,
       cell: (l) => l.draftPurchaseOrders.length ? <Badge tone="warning">Brouillon {l.draftPurchaseOrders[0].number.slice(-3)} à confirmer</Badge>
@@ -219,22 +258,23 @@ function SupplierBlock({ g, today, sel, onSelect, busy, onDraft }: {
 
   const s = g.supplier;
   return (
-    <Section
-      title={s.name}
-      count={g.lines.length}
-      actions={
-        <span className="flex items-center gap-2">
-          {g.belowMinimum ? <Badge tone="warning">Sous le minimum de commande</Badge> : null}
+    <section className="min-w-0">
+      {/* Same block header as the Cellule rupture: name, one line of context, actions on the right. */}
+      <div className="mb-3 flex flex-wrap items-end gap-x-6 gap-y-2">
+        <div className="min-w-[240px] flex-1">
+          <h2 className="text-[14px] font-semibold leading-5">{s.name}</h2>
+          <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">
+            Délai J+{s.leadTimeDays ?? "?"} · commandé aujourd'hui, livré {when(g.arrivalIfOrderedToday, today)}
+            {s.contact ? ` · ${s.contact}${s.phone ? ` ${s.phone}` : ""}` : ""}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          {g.belowMinimum ? <StatusDot tone="warning" label="Sous le minimum de commande" /> : null}
           <Button size="sm" icon={FilePlus2} loading={busy} disabled={g.proposedAmount <= 0} onClick={onDraft}>Créer le brouillon</Button>
-        </span>
-      }
-    >
-      <p className="mb-2 text-[12px] text-muted-foreground">
-        Délai J+{s.leadTimeDays ?? "?"} : commandé aujourd'hui, livré {when(g.arrivalIfOrderedToday, today)}
-        {s.contact ? ` · ${s.contact}${s.phone ? `, ${s.phone}` : ""}` : ""}
-      </p>
+        </div>
+      </div>
       <DataTable columns={columns} rows={g.lines} getRowId={(l) => l.productId} selectedId={sel || null} onRowClick={(l) => onSelect(l.productId)} inset paginate={false} />
-    </Section>
+    </section>
   );
 }
 
@@ -283,7 +323,7 @@ function LinePanel({ line: l, today, onClose }: { line: Line; today: string; onC
             items={[
               { label: "Statut", value: <StatusDot tone={st.tone} label={st.label} /> },
               { label: "Fournisseur", value: `${l.supplier.name ?? "—"} · J+${l.supplier.leadTimeDays ?? "?"}` },
-              { label: "À commander", value: <span className="capitalize">{when(l.orderBy, today)}</span> },
+              { label: "À commander", value: <span className="inline-block first-letter:uppercase">{when(l.orderBy, today)}</span> },
               { label: "Quantité proposée", value: l.proposedQty ? <span className="flex items-center gap-2"><Qty value={l.proposedQty} unit={l.unit} className="font-medium" /><Money value={l.proposedAmount} tone="muted" /></span> : "—" },
               ...(l.coverFrom && l.coverUntil ? [{ label: "Couvre", value: `${fmtDate(l.coverFrom)} → ${fmtDate(l.coverUntil)} (${l.coverDays} j, marge 10 %)` }] : []),
               { label: "Ventes exposées", value: <Money value={l.valueAtRisk} /> },

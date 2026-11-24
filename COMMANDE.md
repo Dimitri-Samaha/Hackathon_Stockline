@@ -25,7 +25,8 @@ make test                # dont apps/ai/tests/test_intake_desk.py
 | Même demande, client qui refuse les substitutions | Aucun produit de remplacement proposé | profil client, dans l'ERP |
 | Même demande, client qui accepte un équivalent | Deux substituts au plus, de même nature, avec origine et prix pour ce client | `_substitutes` |
 | « Finalement pas de sanglier, du chevreuil à la place » · « mets-en 8 » · « enlève le filet » | Ligne remplacée, modifiée ou retirée (l'agent du kit ne savait pas le faire) | `intake.change_order` |
-| Rappel sur une commande déjà confirmée | L'ajout va sur cette commande, pas sur une nouvelle | `_working_order` |
+| Le client dit oui à la relecture | La commande est **enregistrée « à valider »**, pas confirmée : l'agent dit qu'elle attend la validation et qu'on le prévient. Une personne valide dans l'ERP | `orders.confirm_order` (l'agent vocal ne confirme pas) |
+| Rappel sur une commande déjà enregistrée ou validée | L'ajout va sur cette commande, pas sur une nouvelle. Sur une commande déjà validée, le changement est appliqué et marqué « modification à valider » | `_working_order`, `orders.flag_pending` |
 | Une ligne de sa commande est en rupture | À la relecture : « pas garanti, on te rappelle ce matin » (lien avec le Régulateur) | `_short_lines` |
 | Compte bloqué | L'ERP refuse toute écriture ; message à la comptabilité ; l'agent tient bon si on insiste | `_guard_account` |
 | Plafond d'encours dépassé | La commande reste en brouillon, la comptabilité rappelle ; rien n'est promis | `intake.confirm` |
@@ -40,6 +41,11 @@ Pour un produit, un client et un jour de livraison :
     disponible = le plus petit, du camion de ce jour jusqu'aux jours suivants, de
                  (stock physique + arrivages utilisables avant ce camion)
                − (tout ce qui est déjà réservé jusqu'à ce jour, plus ce que le Régulateur a attribué sans l'avoir encore écrit)
+
+Ce qui attend la validation compte des deux côtés : une commande « à valider » est réservée comme une commande confirmée,
+un bon d'achat « à valider » (la parole d'un fournisseur au téléphone) est un arrivage. Un fournisseur promet 90 kg pour demain,
+un client peut commander dessus dans l'appel suivant ; sa commande attend la validation elle aussi, et le client d'après ne se
+voit pas promettre les mêmes kilos. Si l'acheteur refuse le bon d'achat, la promesse retombe (`make smoke-commande` le joue).
 
 Regarder aussi les jours suivants évite qu'une commande pour demain mange l'arrivage dont dépend une commande de jeudi.
 Les heures (arrivage à quai + une heure, départ de chaque tournée) sont celles du Régulateur.

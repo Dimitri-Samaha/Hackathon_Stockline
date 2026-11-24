@@ -9,7 +9,11 @@ carry the house rules IN CODE, not in the prompt:
                   A line that cannot be served is NOT written: the answer says why and what is possible instead
                   (a smaller quantity, a later delivery, a substitute the client's profile allows).
     change_order  quantity, replacement, removal, delivery day, cancellation — same check.
-    confirm       blocked account, credit limit, minimum order, a last stock check, then the order is confirmed.
+    confirm       blocked account, credit limit, minimum order, a last stock check, then the order is recorded
+                  « à valider » (to_validate): the voice agent records, a person validates. A change on an order a person
+                  had already validated is applied and marked « modification à valider » (orders.flag_pending).
+                  What waits for validation counts for the promises: orders « à valider » are demand, purchase orders
+                  « à valider » (a supplier's word on the phone) are supply.
     handover      what the agent may not settle (discount, complaint, blocked account…) goes to the right person.
 
 Routes: apps/backend/app/routers/intake.py. Nothing in this file calls a model.
@@ -32,7 +36,9 @@ from app.services.stock import line_qty, stock_levels
 MIN_ORDER, MIN_ORDER_PARIS, DELIVERY_FEE = 120.0, 250.0, 18.0  # data/context/05-prix-et-credit.md
 CUTOFF, CUTOFF_PARIS = "16:00", "12:00"  # order before this hour for a delivery the next morning (02-journee-type.md)
 SPECIAL_LEAD_DAYS = 2  # whole pieces of big game and special cuts: 48 h ahead
-EDITABLE = ("draft", "confirmed")
+EDITABLE = ("draft", "to_validate", "confirmed")
+VALIDATED = ("confirmed", "prepared")  # a person validated it: what the voice agent changes on it waits for a person again
+WAITING = "en attente de validation par l'équipe"
 FORBIDDEN = {"becasse": "La bécasse ne se commercialise pas en France : la maison n'en vend pas."}
 SPECIAL_CUT_WORDS = ("denerve", "desosse", "pare ", "paree", "ficele", "decoupe", "tranche")
 
@@ -123,10 +129,11 @@ def _default_date(client: Doc) -> str:
 
 @per_data_version
 def _open_demand() -> dict[str, list[tuple[str, float, str]]]:
-    """productId → [(delivery date, quantity, order id)] of the confirmed and prepared orders not yet delivered."""
+    """productId → [(delivery date, quantity, order id)] of the orders « à valider », confirmed and prepared, not yet
+    delivered. An order waiting for validation is demand like the others: two callers are not promised the same goods."""
     out: dict[str, list[tuple[str, float, str]]] = {}
     for o in crud.orders.rows.values():
-        if o["status"] not in ("confirmed", "prepared"):
+        if o["status"] not in ("to_validate", "confirmed", "prepared"):
             continue
         for l in o["lines"]:
             q = line_qty(l)
@@ -432,12 +439,13 @@ def supplier_brief(supplier_id: str, contact: str | None = None, number: str | N
     )  # fmt: skip
     pos = []
     for po in crud.purchase_orders.rows.values():
-        if po["supplierId"] != supplier_id or po["status"] not in ("sent", "partially_received"):
+        if po["supplierId"] != supplier_id or po["status"] not in ("to_validate", "sent", "partially_received"):
             continue
         lines = [f"{rg.fr_qty(max(0, l['qty'] - l['receivedQty']), (crud.products.get(l['productId']) or {}).get('unit', 'kg'))} de "
                  f"{rg.short_name(crud.products.rows[l['productId']])}" for l in po["lines"] if l["qty"] - l["receivedQty"] > 0 and l["productId"] in crud.products.rows]  # fmt: skip
         if lines:
-            pos.append({"number": po["number"], "expected": rg.fr_date(max(po.get("expectedDate") or today(), today())), "lines": lines[:6]})
+            pos.append(compact({"number": po["number"], "expected": rg.fr_date(max(po.get("expectedDate") or today(), today())), "lines": lines[:6],
+                                "toValidate": (po["status"] == "to_validate" or bool(po.get("pendingValidation"))) or None}))
     first = (who.get("name") or "").split(" ")[0]
     company = get_meta().get("company") or "Bonjour"
     return compact({
@@ -486,7 +494,7 @@ def _usual_lines(client: Doc, d: str) -> tuple[list[Doc], str]:
 
 def _upcoming(client_id: str) -> list[Doc]:
     t = today()
-    rows = [o for o in crud.orders.rows.values() if o["clientId"] == client_id and o["status"] in ("draft", "confirmed", "prepared") and o["deliveryDate"] >= t]
+    rows = [o for o in crud.orders.rows.values() if o["clientId"] == client_id and o["status"] in ("draft", "to_validate", "confirmed", "prepared") and o["deliveryDate"] >= t]
     return sorted(rows, key=lambda o: (o["deliveryDate"], o["createdAt"]))
 
 
@@ -494,7 +502,7 @@ def _short_lines(o: Doc) -> set[str]:
     """Line ids of `o` that Le Régulateur still has to settle (short product, client not called yet): the order desk
     must not read them back as if they were sure to be delivered."""
     out: set[str] = set()
-    if o["status"] not in ("confirmed", "prepared"):
+    if o["status"] not in ("to_validate", "confirmed", "prepared"):
         return out
     try:
         short = set(rg._short_product_ids())
@@ -516,8 +524,10 @@ def order_view(o: Doc) -> Doc:
                               "unitPrice": l["unitPrice"], "note": l.get("note"), "short": (l["id"] in at_risk) or None}))  # fmt: skip
     total, minimum = o.get("totalHt") or 0, _minimum(client)
     below = o["status"] in EDITABLE and bool(lines) and total < minimum
+    waiting = (o.get("pendingValidation") or {}).get("changes")
     return compact({
         "orderId": o["id"], "number": o["number"], "status": o["status"], "editable": o["status"] in EDITABLE or None,
+        "pendingChanges": waiting or None,  # changed by the voice agent since a person validated it: still to validate
         "deliveryDate": o["deliveryDate"], "deliveryLabel": rg.fr_date(o["deliveryDate"]),
         "routeName": route.get("name"), "truckLeaves": route.get("departureTime"),
         "lines": lines, "totalHt": total,
@@ -728,6 +738,7 @@ def add_lines(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     d = input.get("deliveryDate")
     _check_date(client, d)
     order = _working_order(client, input.get("orderId"), d)
+    was, n0 = (orders.snapshot(order) if order and order["status"] in VALIDATED else None), orders.pending_count(order)
     day = order["deliveryDate"] if order else (d or _default_date(client))
     items = [dict(i) for i in input.get("items") or []]
     usual_note = None
@@ -769,7 +780,11 @@ def add_lines(ctx: Ctx, client_id: str, input: Doc) -> Doc:
         if r["status"] == "unavailable" and any(x.get("productId") == r["productId"] and x["status"] == "unavailable" for x in results):
             continue  # already answered for this product (usual basket + an explicit line)
         results.append(r)
-    if order and order["status"] == "confirmed" and touched:
+    if order and touched and was:  # a validated order changed by the voice agent: applied, and for a person to validate
+        added = ", ".join(f"{rg.fr_qty(r['qty'], r['unit'])} de {r['name']}" for r in results if r["status"] == "added")
+        orders.flag_pending(ctx, order["id"], f"Ajouté par téléphone : {added}", was, keep=n0)
+        order = crud.orders.require(order["id"])
+    if order and order["status"] in ("to_validate", "confirmed") and touched:
         _replan(ctx, touched)
     return compact({
         "orderId": order["id"] if order else None,
@@ -821,12 +836,16 @@ def change_order(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     oid, day = order["id"], order["deliveryDate"]
     done: Doc = {}
     touched: set[str] = set()
+    was, n0 = (orders.snapshot(order) if order["status"] in VALIDATED else None), orders.pending_count(order)
+    waits = orders.needs_person(ctx) and (was is not None or order["status"] == "to_validate")
+    tail = f" C'est enregistré, {WAITING}." if waits else ""
 
     if input.get("cancel"):
         orders.cancel_order(ctx, oid)
+        orders.flag_pending(ctx, oid, "Commande annulée à la demande du client, par téléphone", was, keep=n0)
         touched = {l["productId"] for l in order["lines"]}
         _replan(ctx, touched)
-        return {"orderId": oid, "cancelled": True, "summary": f"Commande {rg.fr_date(day)} annulée."}
+        return {"orderId": oid, "cancelled": True, "summary": f"Commande {rg.fr_date(day)} annulée.{tail}"}
 
     if input.get("deliveryDate") and input["deliveryDate"] != day:
         new_day = input["deliveryDate"]
@@ -856,8 +875,9 @@ def change_order(ctx: Ctx, client_id: str, input: Doc) -> Doc:
         if input.get("remove"):
             if len(order["lines"]) == 1:
                 orders.cancel_order(ctx, oid)
+                orders.flag_pending(ctx, oid, f"{old_name.capitalize()} retiré à la demande du client : c'était la seule ligne, commande annulée", was, keep=n0)
                 _replan(ctx, {old["id"]})
-                return {"orderId": oid, "cancelled": True, "summary": f"Le {old_name} était la seule ligne : la commande {rg.fr_date(day)} est annulée."}
+                return {"orderId": oid, "cancelled": True, "summary": f"Le {old_name} était la seule ligne : la commande {rg.fr_date(day)} est annulée.{tail}"}
             orders.delete_line(ctx, oid, line["id"])
             touched.add(old["id"])
             done["summary"] = f"{old_name.capitalize()} retiré de la commande."
@@ -897,17 +917,22 @@ def change_order(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     elif not done:
         raise bad_request("no_change", "Rien à changer : donne product (avec qty, replaceWith ou remove), deliveryDate ou cancel")
 
+    orders.flag_pending(ctx, oid, f"Par téléphone : {done.get('summary', 'commande modifiée')}", was, keep=n0)
     order = crud.orders.require(oid)
-    if order["status"] == "confirmed":
+    if order["status"] in ("to_validate", "confirmed"):
         _replan(ctx, touched)
+    if done.get("summary"):
+        done["summary"] += tail
     return {"orderId": oid, "changed": True, **done, "order": order_view(order)}
 
 
 @transactional
 def confirm(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     """POST /api/intake/clients/{id}/confirm — after the caller's « oui » on the read-back.
-    Blocked account → refused. Stock moved since → not confirmed, the lines to settle are listed. Credit limit
-    exceeded → the order stays a draft for the accounting to validate. Under the minimum → delivery fee noted."""
+    Blocked account → refused. Stock moved since → not recorded, the lines to settle are listed. Credit limit
+    exceeded → the order stays a draft for the accounting to validate. Under the minimum → delivery fee noted.
+    Asked by the voice agent, the order is recorded « à valider » (`recorded`, `toValidate`): a person validates it
+    and the client is told then. `confirmed` is true only when a person's own call confirmed it."""
     client = crud.clients.require(client_id)
     _guard_account(client)
     order = _working_order(client, input.get("orderId"), None)
@@ -916,8 +941,18 @@ def confirm(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     oid, day = order["id"], order["deliveryDate"]
     if order["status"] == "confirmed":  # an order that was already confirmed: the changes were applied as they came
         view = order_view(order)
-        return {"orderId": oid, "confirmed": True, "order": view,
-                "summary": f"Commande à jour : {len(view['lines'])} ligne(s), livraison {view['deliveryLabel']}" + (f" par la {view['routeName']}." if view.get("routeName") else ".")}  # fmt: skip
+        text = f"{len(view['lines'])} ligne(s), livraison {view['deliveryLabel']}" + (f" par la {view['routeName']}." if view.get("routeName") else ".")
+        if view.get("pendingChanges"):  # … by the voice agent: they wait for a person
+            return {"orderId": oid, "confirmed": False, "recorded": True, "toValidate": True, "order": view,
+                    "summary": f"Modification enregistrée, {WAITING} : {text} Le client est prévenu dès que c'est validé."}  # fmt: skip
+        return {"orderId": oid, "confirmed": True, "order": view, "summary": f"Commande à jour : {text}"}
+    if order["status"] == "to_validate":  # already recorded (an earlier call, or the changes of this one): it still waits
+        view = order_view(order)
+        text = f"{len(view['lines'])} ligne(s), livraison {view['deliveryLabel']}."
+        if input.get("note"):
+            orders.update_order(ctx, oid, {"note": f"{order['note']} · {input['note']}" if order.get("note") else input["note"]})
+        return {"orderId": oid, "confirmed": False, "recorded": True, "toValidate": True, "order": view,
+                "summary": f"Commande enregistrée, {WAITING} : {text} Le client est prévenu dès qu'elle est validée."}  # fmt: skip
     if not order["lines"]:
         raise conflict("empty_order", "La commande n'a aucune ligne")
     _check_date(client, day)
@@ -943,15 +978,19 @@ def confirm(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     if fee:
         note = f"Frais de port {fr_num(DELIVERY_FEE)} € : commande sous le minimum de {fr_num(fee['minimum'])} € HT."
         orders.update_order(ctx, oid, {"note": f"{order['note']} · {note}" if order.get("note") else note})
-    orders.confirm_order(ctx, oid)
+    orders.confirm_order(ctx, oid)  # asked by the voice agent: recorded « à valider », a person confirms
     order = crud.orders.require(oid)
     view = order_view(order)
     _replan(ctx, {l["productId"] for l in order["lines"]})
-    summary = f"Commande validée : {len(view['lines'])} ligne(s), {fr_num(view['totalHt'])} € hors taxes, livraison {view['deliveryLabel']}"
+    waits = order["status"] == "to_validate"
+    summary = f"Commande {f'enregistrée, {WAITING}' if waits else 'validée'} : {len(view['lines'])} ligne(s), {fr_num(view['totalHt'])} € hors taxes, livraison {view['deliveryLabel']}"
     summary += f" par la {view['routeName']}." if view.get("routeName") else "."
     if fee:
         summary += f" Sous le minimum de {fr_num(fee['minimum'])} € : {fr_num(DELIVERY_FEE)} € de frais de port."
-    return compact({"orderId": oid, "confirmed": True, "order": view, "deliveryFee": DELIVERY_FEE if fee else None, "summary": summary})
+    if waits:
+        summary += " Le client est prévenu dès qu'elle est validée."
+    return compact({"orderId": oid, "confirmed": not waits, "recorded": True, "toValidate": waits or None, "order": view,
+                    "deliveryFee": DELIVERY_FEE if fee else None, "summary": summary})  # fmt: skip
 
 
 def _handover(ctx: Ctx, client: Doc, topic: str, note: str, order_id: str | None = None) -> str:

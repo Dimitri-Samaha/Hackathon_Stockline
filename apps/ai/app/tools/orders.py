@@ -75,6 +75,8 @@ async def add_order_line(
 async def confirm_order(ctx: ToolContext, order_id: str) -> dict:
     """
     Confirme une commande : réserve le stock et l'affecte à une tournée. Renvoie des alertes (encours, stock…).
+    Par la voix, la commande n'est pas confirmée mais enregistrée « à valider » (status to_validate) : une personne la valide
+    dans l'ERP. Dis alors « enregistrée, en attente de validation », jamais « confirmée ».
     Only after the caller explicitly agreed to the recap.
     """
     return summarize_order(await ctx.erp.post(f"/api/orders/{enc(order_id)}/confirm"))

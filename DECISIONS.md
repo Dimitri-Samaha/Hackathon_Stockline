@@ -150,6 +150,15 @@ Une fiche par client et par fournisseur, mise à jour après chaque appel. Déta
   puis de l'appel en 26 s, 8 lignes tirées de l'historique, 5 apprises de l'appel, 1 confirmée, aucune refusée.
 - Essayé d'abord avec 1 500 tokens de budget pour l'analyste : réponse vide, tout le budget partait dans la réflexion. Passé à 8 000.
 - Hypothèse à valider : plancher de marge à 15 % pour le calcul de la marge de manœuvre.
+- Rejoué de bout en bout le 24/11 à 9 h 10 sur un appel entrant de l'agent (La Volaillerie de Loiret, 5 prises de parole, deux
+  transmissions au commercial au milieu de l'appel) : un seul enregistrement, analyse automatique à la fin, 8 lignes tirées de
+  l'historique, 2 apprises de l'appel, 1 confirmée, aucune refusée ; le « à savoir » de la fiche a été réécrit par l'appel.
+- Corrigé ce matin : la lecture de l'historique relisait les événements que l'agent venait d'écrire pendant l'appel et les
+  rangeait en « historique ». Les événements écrits par l'agent vocal en sont maintenant exclus : l'appel est lu une seule
+  fois, avec sa transcription comme preuve.
+- Interface refaite à 2 h 30 : une carte par rubrique avec son icône, l'origine de chaque ligne en icône (appris, calculé,
+  notes), un filtre par origine, les essentiels en quatre colonnes en haut ; le conseiller en bandeau sous la conversation,
+  une carte par conseil.
 
 ## Une seule voix pour tous les appels (24/11, vers 1 h)
 
@@ -198,3 +207,132 @@ règles de conduite recopiées. Une règle changée d'un côté ne changeait pas
   « je note ») ; l'agent disait « c'est calé » avant d'avoir enregistré la réponse du fournisseur.
 - **Pas vérifié** : à l'oreille (le choix de la voix reste à faire par un humain), avec bruit de fond, et l'effet réel de la
   continuité d'intonation. Mains libres : toujours non, par décision d'équipe.
+
+## L'agent écoute le conseiller, et parle comme quelqu'un (24/11, vers 4 h)
+
+Deux demandes : que l'agent tienne compte en appel des conseils que le conseiller en direct tire de la fiche relation, et qu'il
+sonne le plus possible comme une personne. Tout ce qui suit est mesuré avec le vrai modèle et la vraie synthèse, phrases tapées
+(pas de micro), ouverture non comptée. Rien n'a été jugé à l'oreille.
+
+### Le conseiller parle à l'agent
+
+- **Par la fiche d'appel, pas par une note à chaque phrase.** Les quatre derniers conseils entrent dans le prompt sous « Ce que te
+  glisse un collègue qui connaît bien cette personne », relu à chaque tour (`coach_brief()` dans `agent/voice.py`, état
+  `coachTips` posé par la session vocale). Première version : une note collée à chaque phrase de l'interlocuteur. Le modèle
+  l'arbitrait à chaque tour et réfléchissait 500 à 900 tokens avant son premier mot : premier son médian à 3 343 ms, dix tours
+  sur douze au-dessus de 2 s, scénarios fournisseur en échec. Gardée derrière `COACH_LIVE=1`.
+- **Seulement quand l'agent décroche.** `InboundCall.coach_kinds` laisse passer les quatre types de conseil ;
+  `OutboundCall.coach_kinds = ()`. Avec les conseils dans la fiche des appels sortants : 7 scénarios du Régulateur sur 10
+  (chez le fournisseur, l'agent demandait des volumes en plus et n'enregistrait pas la réponse). Sans : 8 sur 10. Sur ces
+  appels le conseiller reste affiché sur la page, pour les personnes.
+- **Le conseiller sait qui est en ligne et ce que l'appel prévoit.** Il conseillait « Pardon, Madame Robin » alors que c'était
+  Yannick au téléphone, et « ne propose aucun remplacement » sur un appel dont l'ERP avait préparé un remplacement. Il reçoit
+  maintenant la personne (nom, rôle, tu ou vous) et la fiche de l'appel (`VoiceCall.coach_context()`), et il écoute après que
+  notre côté a parlé : son conseil est prêt pour la réponse suivante.
+- **Ce qu'on a vu en appel** : « Je dis à Damien que les prix de décembre t'intéressent, et qu'il vaut mieux les avoir tôt » ;
+  « Pour valider le civet, il me faut le numéro de bon de l'économat » ; le problème ouvert sur le pavé de cerf dit sans qu'on le
+  demande ; une fois, après « C'est bon, merci », l'agent a vérifié le stock puis proposé un civet de chevreuil avant de valider.
+- **Rejeu des dix appels entrants (`scenarios/commande.json`) dans cette configuration : 9 sur 10.** Premier son médian 818 ms,
+  pire 1 564 ms ; premier mot du modèle médian 1 172 ms, 8 tours sur 38 au-dessus de 2 s ; 8 « Euh… ».
+  L'échec : scénario 7, « Il vous faut autre chose ? » dit à Éric, qu'on tutoie. Les phrases d'exemple de la voix commune
+  étaient écrites avec « vous » et le modèle les recopiait. Elles sont maintenant dans le registre de l'appel (`EXAMPLES` dans
+  `agent/voice.py`). Scénario 7 rejoué deux fois : tutoiement tenu les deux fois ; une des deux, la proposition de civet de
+  chevreuil ci-dessus a ajouté une question à laquelle le script ne répond pas, et le scénario est compté en échec.
+- **Les dix rejoués ensemble après cette correction : 10 sur 10.** Premier son médian 793 ms, pire 1 520 ms ; premier mot du
+  modèle médian 1 173 ms, pire 2 820 ms, 6 tours sur 39 au-dessus de 2 s ; 6 « Euh… ». Un seul passage : le scénario 7 peut
+  encore échouer quand le conseiller pousse une vente à la fin (une fois sur trois vue). Côté sortant, le tutoiement et le
+  vouvoiement revérifiés sur les scénarios 6 et 3 du Régulateur.
+
+### Le son
+
+- **Modèle de voix : `eleven_v4_turbo`** (route text-to-dialogue), à la place de `eleven_flash_v2_5`. Même phrase, même voix
+  française : flash 9,6 s avec 5 pauses (2,68 s de silence), écart-type de hauteur 3,65 demi-tons ; v4 turbo 7,8 s avec
+  3 pauses (0,58 s), 5,1 demi-tons. Premier octet : 125 à 315 ms contre 158 à 285 ms (jusqu'à 500 ms sur certaines voix).
+  Sur neuf voix françaises du compte : 5,0 à 6,1 syllabes par seconde. Relu par la transcription : 92 à 96 % des mots retrouvés.
+  Si le compte ou la voix refuse ce modèle, la synthèse retombe seule sur flash, puis sur la voix d'origine.
+- **`TTS_VOICE` accepte un rendu complet** : `id|model=…|stability=…|similarity=…|speed=…|effect=phone`. La page Voix a un
+  second sélecteur de rendus (plus vif, plus posé, ligne téléphonique, modèle rapide) avec écoute. `GET /ai/tts/catalog` liste
+  les modèles et les effets du compte.
+- **Rire et soupir** : avec un modèle expressif, le prompt autorise `[chuckles]` et `[sighs]`, rarement. Ils sont retirés du
+  texte affiché, de l'enregistrement, et de ce qui est envoyé à un modèle qui les lirait tout haut.
+- **Français parlé dans le prompt** : « on », « ça », le « ne » qui tombe ; les ouvertures des appels de rupture réécrites de
+  la même façon (« on n'a pas assez de… »).
+- **« Euh… » quand le modèle réfléchit** : s'il n'a rien écrit 1,2 s après la fin de la phrase, la session dit « Euh… » ou
+  « Hmm… » (audio prêt dès le début de l'appel), puis la réponse suit. Deux par appel au plus, jamais deux tours de suite : à
+  chaque tour, c'était un tic. **Le « premier son » compte ce « Euh… »** ; le premier mot utile est la ligne « premier mot du modèle ».
+- **Pourquoi le modèle met parfois 3 à 4 s** : mesuré avec les tokens écrits par tour (`llmOutputTokens` dans les temps du
+  tour). Haiku réfléchit avant certains tours : 903 tokens écrits pour 90 dits sur un premier tour (4,5 s). Ce qui le
+  déclenche : une note à arbitrer, une règle du type « réagis d'un mot, mais pas à chaque tour ». Ces règles ont été retirées.
+  `CALL_LLM_THINKING=disabled` coupe la réflexion : premier mot à 418 ms, premier son à 734 ms, mais règles moins bien tenues
+  (prix maximum dit au fournisseur, volume promis, pas de rappel proposé à la mauvaise personne). Laissé sur la réflexion par
+  défaut ; le réglage existe.
+- **Rejeu des dix appels du Régulateur dans la configuration finale : 8 sur 10.** Premier son médian 1 206 ms, pire 3 232 ms ;
+  premier mot du modèle médian 1 910 ms, pire 4 626 ms, 12 tours sur 27 au-dessus de 2 s ; 13 « Euh… ».
+  Scénario 4 : l'agent demande quoi faire des 11,5 kg restants, comme la mission le lui dit, et la réponse automatique du
+  rejeu (« Oui, c'est bien ça. ») n'y répond pas. Scénario 5 : il dit « écossais ou polonais », le test cherche « Écosse ».
+  Laissés tels quels : la mission est celle de l'équipe.
+
+### Pas vérifié
+
+- À l'oreille : la voix, le modèle, l'effet téléphone, les « Euh… ». À choisir sur la page Voix.
+- Avec un micro, du bruit de fond, une interruption.
+- Les sélecteurs de la page Voix n'ont pas été cliqués dans un navigateur (typage et contrôle des composants passés).
+- `make replay` et `make replay-commande` depuis WSL : les rejeux ci-dessus ont été faits depuis le navigateur.
+
+## L'agent enregistre, une personne valide (24/11, vers 10 h)
+
+Décision d'équipe : l'agent vocal ne valide ni une commande ni une modification. Il les enregistre « à valider », le dit à son
+interlocuteur, et une personne valide dans l'ERP. Jusqu'ici il confirmait les commandes et envoyait les bons d'achat lui-même.
+
+- **Un statut, `to_validate` (« à valider »), pour les commandes de vente et les commandes d'achat.** Il se place entre le
+  brouillon et « confirmée » (vente) ou « envoyée » (achat).
+- **La règle est dans l'ERP, à un seul endroit par objet**, pas dans le prompt : `orders.confirm_order` et
+  `purchasing.send_purchase_order` regardent qui demande. Demandé par l'agent vocal (acteur `voice_agent`), le document est
+  enregistré « à valider » ; `validate` et `reject` lui sont refusés (409). Quel que soit l'outil ou la route que le modèle
+  prend, il ne peut pas valider.
+- **Les modifications aussi.** Ce que l'agent change sur une commande déjà validée (ajout pendant un rappel, substitut ou
+  reliquat réglé par le Régulateur, annulation) est appliqué tout de suite, parce que le calcul des autres clients en dépend, et
+  la commande est marquée « modification à valider » avec ce qu'elle était avant. Refuser la remet comme avant.
+  Écarté : la repasser au statut « à valider ». Une commande préparée ou sur une tournée y aurait perdu sa place, et le
+  Régulateur ne l'aurait plus vue.
+- **Ce qui attend la validation vaut pour ce qui attend la validation.** Une commande « à valider » est réservée comme une
+  confirmée ; un bon d'achat « à valider » est un arrivage attendu. Un fournisseur promet 90 kg au téléphone, le client suivant
+  peut commander dessus, sa commande attend la validation elle aussi et le client d'après ne se voit pas promettre les mêmes
+  kilos. Si l'acheteur refuse le bon d'achat, la promesse retombe. Joué par `make smoke-commande`.
+  Inchangé : un prix fournisseur au-dessus du maximum reste un brouillon, qui ne compte pas.
+- **Ce que dit l'agent** : « c'est enregistré, en attente de validation chez nous, on vous prévient dès que c'est validé », en
+  appel entrant comme sortant, au client comme au fournisseur. Jamais « c'est validé » ni « c'est confirmé ». Les résumés que
+  l'ERP renvoie aux outils le disent déjà, le prompt le répète.
+- **« Vous serez prévenu »** : à la validation ou au refus, l'ERP écrit une ligne ouverte « À prévenir : commande validée » dans
+  l'historique du client ou du fournisseur, que l'agent voit au prochain appel. **L'ERP n'envoie rien lui-même** (ni SMS ni
+  e-mail : le kit n'a pas de canal). C'est à une personne, ou au prochain appel, de le dire.
+- **Dans l'ERP** : onglet « À valider » dans Commandes et dans Achats (il liste aussi les documents validés que l'agent a
+  modifiés), encadré « À valider » sur la fiche, boutons Valider et Refuser.
+- **Limites** : la commande vocale d'un collègue (mode commande) passe par le même acteur, donc ses confirmations sont aussi
+  « à valider » ; l'assistant écrit (⌘J) confirme toujours, c'est une personne qui tape. Un refus ne défait que la commande
+  elle-même : le reliquat créé par le même appel est une autre commande « à valider », à refuser à part.
+- **Vérifié sans modèle** : `make smoke`, `make smoke-commande`, `make smoke-prevision`, `make smoke-fiches` (l'agent ne peut pas
+  valider, une personne valide ou refuse, la tournée est attribuée à la validation, la ligne « À prévenir » est écrite, le
+  refus remet la commande comme avant), les tests du service IA, le typage web.
+
+
+## Le Régulateur : vérification du 24/11 vers 9 h 30
+
+- **Cinq appels rejoués en texte sur le vrai WebSocket**, données remises à zéro avant : fournisseur (50 kg demain à 4 h,
+  40 kg de plus jeudi à 27 €, ramené à 25 € après une demande), client qui prend une partie puis le reste un autre jour,
+  cliente qui refuse les substitutions (bon 4471 noté), mauvaise personne au téléphone (« À rappeler »), cèpes retirés de
+  la facture. Les cinq finissent avec la bonne écriture dans l'ERP. 13 tours : premier son à 1 207 ms en médiane, 1 795 ms
+  au pire (le « Euh… » compte comme premier son).
+- **Corrigé : « le reste » qui n'était pas tout le reste.** L'Auberge du Lac de Nançay commande 19,5 kg ; l'attribution lui
+  donne 9 kg demain et 3,5 kg jeudi. L'agent disait « les 3,5 kg restants » et la commande « le reste (3,5 kg) reporté » :
+  les 7 kg que personne ne livrera n'étaient dits nulle part. L'option porte maintenant `notCovered`, l'agent le dit dans la
+  même phrase (« mais les 7 kg restants, on ne pourra pas les livrer »), et la commande l'écrit (« 7 kg non livrés »).
+  Rejoué : dit et écrit.
+- **Cellule rupture** : le reliquat déjà convenu n'apparaît plus comme une deuxième ligne du même client, et un résultat
+  long ne pousse plus la colonne « Appel » hors de l'écran. **Voix** : un appel déjà réglé qu'on rouvre affiche
+  « Appel terminé ».
+- Sur l'arbre du moment : contrôles du Régulateur, de la prévision, de la prise de commande et des fiches passés sur un ERP
+  local, 183 tests du service IA, typage du front et garde-fous de design.
+- **Pas vérifié** : ces cinq appels datent d'avant le passage « l'agent enregistre, l'équipe valide » (vers 9 h 40) ; la
+  phrase « en attente de validation » n'a pas été réentendue sur les appels de rupture. Le PC a redémarré avant le rejeu
+  des dix scénarios : `make replay` reste à lancer. Toujours pas de micro.

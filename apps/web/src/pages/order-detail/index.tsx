@@ -2,7 +2,7 @@
  *  (confirm warnings kept until the next action), editable lines, note; side column = client, usual basket, invoice, route. */
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Ban, CheckCircle2, FileText, PackageCheck, ShoppingCart, Truck } from "lucide-react";
+import { Ban, CheckCircle2, FileText, PackageCheck, ShoppingCart, Truck, Undo2 } from "lucide-react";
 import type { Id, OrderDetail, ProductSummary, Warning } from "@kit/shared";
 import { api } from "@/lib/api";
 import { qk, useApiMutation, useOrder, useProducts } from "@/lib/queries";
@@ -60,6 +60,7 @@ function OrderView({ order }: { order: OrderDetail }) {
             {order.status !== "cancelled" ? (
               <WarningList warnings={warnings} note={confirmWarnings?.length ? "retour de la confirmation" : undefined} onDismiss={confirmWarnings ? () => setConfirmWarnings(null) : undefined} />
             ) : null}
+            <ToValidate order={order} />
             {order.changes?.length ? (
               <Section title="Modifications" count={order.changes.length}>
                 <ul className="flex flex-col gap-1.5 rounded-[4px] border border-warning/40 bg-warning/[.06] px-3 py-2.5">
@@ -88,7 +89,33 @@ function OrderView({ order }: { order: OrderDetail }) {
   );
 }
 
-// ── Lifecycle: Annuler · Livrer · Confirmer / Préparer / Livrer / Facturer ──
+// ── What the voice agent recorded and a person has not validated yet ──
+function ToValidate({ order }: { order: OrderDetail }) {
+  const pending = order.pendingValidation;
+  if (order.status !== "to_validate" && !pending) return null;
+  return (
+    <Section title="À valider" count={pending?.changes.length}>
+      <div className="flex flex-col gap-1.5 rounded-[4px] border border-warning/40 bg-warning/[.06] px-3 py-2.5 text-[13px] leading-snug">
+        {pending ? (
+          <>
+            <span>
+              Modifiée par {pending.by} <DateLabel date={pending.since} format="relative" /> : le changement est appliqué, il attend votre validation.
+              Refuser remet la commande comme avant. Le client a été prévenu qu'il aurait une confirmation.
+            </span>
+            <ul className="list-disc pl-5">{pending.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+          </>
+        ) : (
+          <span>
+            Enregistrée par l'agent vocal{order.submittedAt ? <> <DateLabel date={order.submittedAt} format="relative" /></> : null} : elle compte déjà dans le stock réservé,
+            mais n'est sur aucune tournée tant qu'elle n'est pas validée. Le client a été prévenu qu'il aurait une confirmation.
+          </span>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+// ── Lifecycle: Annuler · Livrer · Valider / Refuser · Confirmer / Préparer / Livrer / Facturer ──
 function LifecycleActions({ order, onConfirmed }: { order: OrderDetail; onConfirmed: (w: Warning[] | null) => void }) {
   const navigate = useNavigate();
   const inv = [qk.orders.all, qk.dashboard, qk.stock.all, qk.products.all, qk.clients.all, qk.routeRuns.all, qk.invoices.all];
@@ -100,31 +127,50 @@ function LifecycleActions({ order, onConfirmed }: { order: OrderDetail; onConfir
   const deliver = useApiMutation(api.orders.deliver, { success: "Commande livrée", invalidate: inv, onSuccess: () => onConfirmed(null) });
   const invoice = useApiMutation(api.orders.invoice, { success: (i) => `Facture ${i.number} émise`, invalidate: inv });
   const cancel = useApiMutation(api.orders.cancel, { success: "Commande annulée", invalidate: inv, onSuccess: () => onConfirmed(null) });
+  const validate = useApiMutation(api.orders.validate, {
+    success: (d) => `${d.number} validée : client à prévenir`, invalidate: [...inv, qk.history.all],
+    onSuccess: (d) => onConfirmed(d.warnings.length ? d.warnings : null),
+  });
+  const reject = useApiMutation(api.orders.reject, { success: (d) => `${d.number} : refusé, client à prévenir`, invalidate: [...inv, qk.history.all], onSuccess: () => onConfirmed(null) });
   const [armCancel, setArmCancel] = useArm();
+  const [armReject, setArmReject] = useArm();
 
-  const busy = confirm.isPending || prepare.isPending || deliver.isPending || invoice.isPending || cancel.isPending;
+  const busy = confirm.isPending || prepare.isPending || deliver.isPending || invoice.isPending || cancel.isPending || validate.isPending || reject.isPending;
   const s = order.status;
   const empty = order.lines.length === 0;
+  const waiting = s === "to_validate" || !!order.pendingValidation; // recorded or changed by the voice agent: a person decides
+  const what = order.pendingValidation ? "la modification" : "la commande";
 
   return (
     <>
-      {s === "draft" || s === "confirmed" ? (
+      {waiting ? (
+        <>
+          <Button variant="danger" icon={Undo2} disabled={busy && !reject.isPending} loading={reject.isPending}
+            onClick={() => (armReject ? reject.mutate(order.id) : setArmReject(true))}>
+            {armReject ? "Confirmer le refus" : `Refuser ${what}`}
+          </Button>
+          <Button variant="primary" icon={CheckCircle2} disabled={busy || empty} loading={validate.isPending} onClick={() => validate.mutate(order.id)}>
+            Valider {what}
+          </Button>
+        </>
+      ) : null}
+      {!waiting && (s === "draft" || s === "confirmed") ? (
         <Button variant="danger" icon={Ban} disabled={busy && !cancel.isPending} loading={cancel.isPending}
           onClick={() => (armCancel ? cancel.mutate(order.id) : setArmCancel(true))}>
           {armCancel ? "Confirmer l'annulation" : "Annuler"}
         </Button>
       ) : null}
-      {s === "confirmed" ? (
+      {s === "confirmed" && !waiting ? (
         <Button icon={Truck} disabled={busy} loading={deliver.isPending} onClick={() => deliver.mutate(order.id)}>Livrer</Button>
       ) : null}
       {s === "draft" ? (
         <Button variant="primary" icon={CheckCircle2} disabled={busy || empty} title={empty ? "Ajoutez au moins une ligne" : undefined}
           loading={confirm.isPending} onClick={() => confirm.mutate(order.id)}>Confirmer</Button>
       ) : null}
-      {s === "confirmed" ? (
+      {s === "confirmed" && !waiting ? (
         <Button variant="primary" icon={PackageCheck} disabled={busy} loading={prepare.isPending} onClick={() => prepare.mutate(order.id)}>Préparer</Button>
       ) : null}
-      {s === "prepared" ? (
+      {s === "prepared" && !waiting ? (
         <Button variant="primary" icon={Truck} disabled={busy} loading={deliver.isPending} onClick={() => deliver.mutate(order.id)}>Livrer</Button>
       ) : null}
       {s === "delivered" ? (

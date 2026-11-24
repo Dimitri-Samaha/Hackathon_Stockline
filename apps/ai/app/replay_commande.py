@@ -49,6 +49,8 @@ def check(sc: dict, state: dict) -> list[str]:
             got = lines_of(order)
             if want.get("status") and order["status"] != want["status"]:
                 fails.append(f"commande « {order['status']} » au lieu de « {want['status']} »")
+            if want.get("pending") and not order.get("pendingValidation"):
+                fails.append("la commande validée n'est pas marquée « modification à valider »")
             if want.get("delivery") == "tomorrow" and order["deliveryDate"] != state["tomorrow"]:
                 fails.append(f"livraison le {order['deliveryDate']} au lieu de demain")
             for name in want.get("has", []):
@@ -69,6 +71,8 @@ def check(sc: dict, state: dict) -> list[str]:
     for word in e.get("says", []):
         if plain(word) not in heard:
             fails.append(f"n'a pas dit « {word} »")
+    if e.get("waits") and not any(w in heard for w in ("validation", "valider", "en attente")):
+        fails.append("n'a pas dit que c'est en attente de validation")
     if e.get("saysAny") and not any(plain(w) in heard for w in e["saysAny"]):
         fails.append(f"n'a dit aucun de : {', '.join(e['saysAny'])}")
     for word in e.get("neverSays", []):
@@ -119,7 +123,7 @@ async def play(http: httpx.AsyncClient, sc: dict) -> dict:
                 line = lines.pop(0)
             else:
                 extra -= 1
-                if "valide" not in plain(transcript[-1][1]) or "order_confirm" in tools_all:
+                if not any(w in plain(transcript[-1][1]) for w in ("valide", "enregistre")) or "order_confirm" in tools_all:
                     break  # the agent is not waiting for a yes
                 line = AUTO_CONFIRM
             t = await turn(line)
@@ -138,7 +142,7 @@ async def play(http: httpx.AsyncClient, sc: dict) -> dict:
         rows = rows if isinstance(rows, list) else rows.get("items") or rows.get("rows") or rows.get("data") or []
         written = [o["number"] for o in rows if o.get("source") == "voice_agent" and o["createdAt"][:10] == meta["today"] and o["status"] != "cancelled" and o.get("createdBy") == "Agent vocal"]
         if sc["expect"].get("order", {}).get("existing"):
-            target = next((o for o in rows if o["status"] in ("confirmed", "draft") and o["deliveryDate"] == tomorrow), None)
+            target = next((o for o in rows if o["status"] in ("confirmed", "to_validate", "draft") and o["deliveryDate"] == tomorrow), None)
         else:
             target = next((o for o in rows if o["number"] in written), None)
         order = await erp(http, "GET", f"/api/orders/{target['id']}") if target else None

@@ -16,10 +16,11 @@ PAVE, CEPE = "prd_0018", "prd_0038"
 failures: list[str] = []
 
 
-def call(method: str, path: str, body: dict | None = None) -> tuple[int, object]:
+def call(method: str, path: str, body: dict | None = None, actor: str = "voice_agent") -> tuple[int, object]:
+    """As the voice agent by default; actor="user" = a person of the team (the only one who can validate)."""
     req = urllib.request.Request(
         BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"content-type": "application/json", "x-actor": "voice_agent", "x-actor-name": "smoke"},
+        headers={"content-type": "application/json", "x-actor": actor, "x-actor-name": "smoke"},
     )  # fmt: skip
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -55,8 +56,12 @@ check("every brief has an opening sentence", all(c.get("opening") for c in calls
 
 sup = calls["Venaisons d'Europe Import"]
 status, res = call("POST", f"/api/calls/{sup['id']}/supplier-answer", {"confirmedQty": 50, "date": "2026-11-25", "extraQty": 30, "price": 25.5})
-check("supplier answer accepted, extra purchase order sent", status == 200 and res["call"]["status"] == "done" and "extraPurchaseOrderId" in res["call"]["outcome"], res)
-check("supply is now 80 kg", res["shortage"]["supply"] == 80, res["shortage"]["supply"])
+check("supplier answer accepted, extra purchase order recorded", status == 200 and res["call"]["status"] == "done" and "extraPurchaseOrderId" in res["call"]["outcome"], res)
+extra_po = res["call"]["outcome"].get("extraPurchaseOrderId") if status == 200 else None
+po = call("GET", f"/api/purchase-orders/{extra_po}")[1] if extra_po else {}
+check("the voice agent does not send it: purchase order « à valider », the summary says so", po.get("status") == "to_validate" and res["call"]["outcome"].get("toValidate")
+      and "à valider" in res["call"]["outcome"]["summary"], (po.get("status"), res["call"]["outcome"].get("summary")))
+check("supply is now 80 kg: what waits for validation already counts", res["shortage"]["supply"] == 80, res["shortage"]["supply"])
 
 status, res = call("POST", f"/api/calls/{sup['id']}/supplier-answer", {"confirmedQty": 50})
 check("a closed call cannot be answered twice (409)", status == 409, status)
@@ -66,16 +71,41 @@ check("an option that was not offered is refused (400)", status == 400 and res["
 
 status, res = call("POST", f"/api/calls/{domaine['id']}/resolve", {"optionCode": "backorder"})
 back = res["call"]["outcome"] if status == 200 else {}
-check("back-order created and confirmed for Domaine de Sologne", status == 200 and back.get("backorderOrderId"), res)
+check("back-order created for Domaine de Sologne", status == 200 and back.get("backorderOrderId"), res)
 if back.get("backorderOrderId"):
     order = call("GET", f"/api/orders/{back['backorderOrderId']}")[1]
-    check("back-order keeps the client's negotiated price", order["status"] == "confirmed" and order["lines"][0]["unitPrice"] == domaine["order"]["unitPrice"], order["lines"])
+    check("back-order recorded « à valider », at the client's negotiated price", order["status"] == "to_validate" and order["lines"][0]["unitPrice"] == domaine["order"]["unitPrice"], (order["status"], order["lines"]))
+    check("the summary read to the client says it waits for validation and that he will be told", "attente de validation" in back.get("summary", "") and "prévenu" in back.get("summary", ""), back.get("summary"))
 check("the open complaint was resolved", bool(back.get("clientEventIds")))
 
 sub = next(o for o in loiret["options"] if o["code"] == "substitute")
 status, res = call("POST", f"/api/calls/{loiret['id']}/resolve", {"optionCode": "substitute", "productId": sub["productId"], "qty": 10})
 lines = res["order"]["lines"] if status == 200 else []
 check("substitute added to a prepared order", status == 200 and any(l.get("substituteFor") == PAVE and l.get("preparedQty") == 10 for l in lines), res)
+changed = res["order"] if status == 200 else {}
+check("… applied, the order stays prepared and is marked « modification à valider »", changed.get("status") == "prepared" and len((changed.get("pendingValidation") or {}).get("changes") or []) == 1, changed.get("pendingValidation"))
+
+# ── The voice agent records, a person validates.
+if back.get("backorderOrderId") and extra_po and changed:
+    bid = back["backorderOrderId"]
+    status, res = call("POST", f"/api/orders/{bid}/validate")
+    check("the voice agent cannot validate an order (409)", status == 409 and res["error"]["code"] == "human_validation_required", res)
+    status, res = call("POST", f"/api/orders/{bid}/confirm")
+    check("… and its « confirm » leaves it « à valider »", status == 200 and res["status"] == "to_validate", res.get("status"))
+    listed = call("GET", "/api/orders?status=to_validate&limit=50", actor="user")[1]
+    ids = {o["id"] for o in (listed["items"] if isinstance(listed, dict) else listed)}
+    check("« à valider » lists the new order and the validated one the agent changed", {bid, changed["id"]} <= ids, len(ids))
+    status, res = call("POST", f"/api/orders/{bid}/validate", actor="user")
+    check("a person validates: confirmed, on a route", status == 200 and res["status"] == "confirmed" and bool(res.get("routeRunId")) and bool(res.get("validatedAt")), res.get("status"))
+    events = call("GET", f"/api/clients/{domaine['client']['id']}/events", actor="user")[1]
+    events = events["items"] if isinstance(events, dict) else events
+    check("… and the client is to be told (open line in his history)", any(e["title"].startswith("À prévenir : commande validée") and e.get("status") == "open" for e in events), [e["title"] for e in events[:3]])
+    status, res = call("POST", f"/api/purchase-orders/{extra_po}/validate", actor="user")
+    check("the buyer validates the purchase order: sent", status == 200 and res["status"] == "sent" and bool(res.get("validatedAt")), res.get("status"))
+    status, res = call("POST", f"/api/orders/{changed['id']}/reject", {"reason": "pas de sanglier pour lui"}, actor="user")
+    undone = res.get("lines", []) if status == 200 else []
+    check("a person refuses the substitute: the order is back to what it was", status == 200 and not res.get("pendingValidation") and res["status"] == "prepared"
+          and not any(l.get("substituteFor") for l in undone), res)
 
 status, res = call("POST", f"/api/calls/{marco['id']}/outcome", {"status": "no_answer", "note": "messagerie"})
 check("no answer recorded, call stays open", status == 200 and res["status"] == "no_answer", res)
@@ -95,7 +125,7 @@ call("POST", f"/api/calls/{calls[sup['supplier']['name']]['id']}/supplier-answer
 aub = call("GET", f"/api/calls/{calls[AUB]['id']}")[1]
 codes = [o["code"] for o in aub["options"]]
 rest = next((o for o in aub["options"] if o["code"] == "backorder"), {})
-check("opening says why we call and what we can still deliver", "nous n'avons pas assez de" in aub["opening"] and "en livrer" in aub["opening"], aub["opening"])
+check("opening says why we call and what we can still deliver", "on n'a pas assez de" in aub["opening"] and "en livrer" in aub["opening"], aub["opening"])
 check("a part tomorrow and the rest on a later tour are both offered", codes[:2] == ["partial", "backorder"] and rest.get("withPartial") and rest["date"] > "2026-11-25", aub["options"])
 status, res = call("POST", f"/api/calls/{aub['id']}/resolve", {"optionCode": "partial", "restLater": True})
 out = res["call"]["outcome"] if status == 200 else {}

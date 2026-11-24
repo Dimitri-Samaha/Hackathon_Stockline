@@ -1,30 +1,35 @@
-/** Cellule rupture — Le Régulateur. For each short product: what is ordered, what is in stock and what is confirmed by the
- *  supplier; who gets what and why (deterministic allocation, GET /api/shortages); and the queue of outbound calls the
- *  voice agent makes, supplier first, then each client before his truck leaves (GET /api/calls).
- *  « Appeler » opens the Voice page on that call (/voice?call=<id>). Everything refreshes on each ERP write. */
-import { useMemo, useState, type MouseEvent } from "react";
+/** Cellule rupture — Le Régulateur. Today's and tomorrow's deliveries that cannot be served in full: per product, the stock
+ *  picture, the supplier call, and each client line with what can be offered and where its call stands (GET /api/shortages,
+ *  GET /api/calls). Row → side panel with the call brief; the phone button opens the Voice page on that call. */
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { PhoneOutgoing, RefreshCw, Siren } from "lucide-react";
 import type { CallSummary, Shortage, ShortageLine } from "@kit/shared";
-import { cn } from "@/lib/cn";
 import { fmtDate, fmtQty, todayIso } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
 import {
   CALL_STATUS, CallBriefCard, callContact, callWho, isOpen, regulateur, useCallBrief, useCallQueue, useShortages,
 } from "@/features/regulateur/calls";
 import {
-  Badge, Button, DataTable, EmptyState, Money, Mono, Page, PageBody, PageHeader, Qty, SECTION_LABEL, Section, SidePanel, Skeleton,
-  Stat, StatGrid, StatusDot, toast, type Column,
+  Button, DataTable, EmptyState, IconButton, Money, Mono, Page, PageBody, PageHeader, Qty, SidePanel, Skeleton, Stat, StatGrid,
+  StatusDot, Tabs, toast, type Column,
 } from "@/ui";
 
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-const hourWord = (hhmm: string) => { const [h, m] = hhmm.split(":"); return `${Number(h)} h${m === "00" ? "" : ` ${m}`}`; };
-const dayWord = (iso: string | undefined, today: string) => (!iso ? "—" : iso === today ? "ce matin" : fmtDate(iso));
+const TABS = [{ id: "", label: "À traiter" }, { id: "done", label: "Réglés" }, { id: "all", label: "Tout" }] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+const hourWord = (hhmm?: string) => { if (!hhmm) return ""; const [h, m] = hhmm.split(":"); return `${Number(h)} h${m === "00" ? "" : ` ${m}`}`; };
+const plusDays = (iso: string, n: number) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+/** « Aujourd'hui », « Demain », else the short date used everywhere in the ERP. */
+const dayWord = (iso: string | undefined, today: string) => (!iso ? "—" : iso === today ? "Aujourd'hui" : iso === plusDays(today, 1) ? "Demain" : fmtDate(iso));
+const isDone = (l: ShortageLine) => l.state !== "to_call";
 
 export default function ShortagesPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const [tabParam, setTab] = useUrlState("tab");
+  const tab = (TABS.some((t) => t.id === tabParam) ? tabParam : "") as Tab;
   const [sel, setSel] = useUrlState("c", "", { keepPage: true });
   const [busy, setBusy] = useState(false);
   const shortages = useShortages();
@@ -32,20 +37,28 @@ export default function ShortagesPage() {
   const brief = useCallBrief(sel);
   const today = todayIso();
 
-  const list = shortages.data ?? [];
+  const list = useMemo(() => shortages.data ?? [], [shortages.data]);
   const calls = useMemo(() => (queue.data ?? []).filter((c) => c.status !== "cancelled"), [queue.data]);
   const open = calls.filter((c) => isOpen(c.status));
   const done = calls.filter((c) => c.status === "done");
   const next = open[0];
   const exposed = list.reduce((sum, s) => sum + Math.max(s.gap, 0) * s.price, 0);
+  // A remainder already agreed on a call is a new order: it is shown on the line it comes from, not as a line of its own.
+  const lines = list.flatMap((s) => s.lines.filter((l) => !l.committed));
+  const counts: Record<Tab, number> = { "": lines.filter((l) => !isDone(l)).length, done: lines.filter(isDone).length, all: lines.length };
   const dial = (id: string) => navigate(`/voice?call=${id}`);
+  const select = (id: string) => setSel(id === sel ? "" : id);
+
+  const visible = list
+    .map((s) => ({ s, rows: s.lines.filter((l) => !l.committed && (tab === "all" ? true : tab === "done" ? isDone(l) : !isDone(l))) }))
+    .filter(({ s, rows }) => rows.length > 0 || (tab === "" && s.calls.some((c) => c.kind === "supplier" && isOpen(c.status))));
 
   async function plan() {
     setBusy(true);
     try {
       await regulateur("POST", "/shortages/plan");
       await qc.invalidateQueries({ queryKey: ["regulateur"] });
-      toast.success("File d'appels recalculée", "Les appels terminés ne sont pas touchés.");
+      toast.success("File d'appels recalculée");
     } catch { /* toasted */ } finally { setBusy(false); }
   }
 
@@ -53,61 +66,75 @@ export default function ShortagesPage() {
     <Page>
       <PageHeader
         title="Cellule rupture"
-        meta={<span className="text-[12px] text-muted-foreground">Livraisons d'aujourd'hui et de demain</span>}
+        tabs={<Tabs<Tab> value={tab} onChange={setTab} items={TABS.map((t) => ({ ...t, count: shortages.data ? counts[t.id] : undefined }))} />}
         actions={
           <>
             <Button size="sm" icon={RefreshCw} loading={busy} onClick={plan}>Recalculer</Button>
-            <Button size="sm" variant="primary" icon={PhoneOutgoing} disabled={!next} onClick={() => next && dial(next.id)}>
-              {next ? `Appeler ${callContact(next) ?? callWho(next)}` : "Aucun appel à passer"}
-            </Button>
+            {next ? <Button size="sm" variant="primary" icon={PhoneOutgoing} onClick={() => dial(next.id)}>Appeler {callContact(next) ?? callWho(next)}</Button> : null}
           </>
         }
       />
-      <div className="flex min-h-0 flex-1">
-        <PageBody flush className="min-w-0">
-          {shortages.isError && !shortages.data ? (
-            <EmptyState icon={Siren} title="Cellule rupture indisponible" description="L'API ne répond pas. Vérifiez que le serveur tourne sur le port 4000."
-              action={<Button size="sm" onClick={() => shortages.refetch()}>Réessayer</Button>} />
-          ) : (
-            <>
-              <StatGrid>
-                <Stat label="Produits en rupture" value={<span className="num">{shortages.data ? list.length : "—"}</span>} tone={list.length ? "destructive" : undefined} />
-                <Stat label="Ventes exposées" value={<Money value={shortages.data ? exposed : undefined} compact />} />
-                <Stat label="Appels à passer" value={<span className="num">{queue.data ? open.length : "—"}</span>} tone={open.length ? "violet" : undefined} />
-                <Stat label="Appels réglés" value={<span className="num">{queue.data ? `${done.length} / ${calls.length}` : "—"}</span>} />
-              </StatGrid>
-              <div className="flex flex-col gap-8 px-5 py-5">
-                {shortages.isLoading ? <Skeleton className="h-40 w-full" /> : null}
-                {shortages.data && !list.length ? (
-                  <EmptyState icon={Siren} title="Aucune rupture" description="Toutes les commandes ouvertes sont couvertes par le stock et les arrivages confirmés." />
-                ) : null}
-                {list.map((s) => <ProductBlock key={s.productId} s={s} today={today} sel={sel} onSelect={(id) => setSel(id === sel ? "" : id)} onDial={dial} />)}
+      <PageBody flush>
+        {shortages.isError && !shortages.data ? (
+          <EmptyState icon={Siren} title="Cellule rupture indisponible" description="L'API ne répond pas. Vérifiez que le serveur tourne sur le port 4000."
+            action={<Button size="sm" onClick={() => shortages.refetch()}>Réessayer</Button>} />
+        ) : (
+          <>
+            <StatGrid>
+              <Stat label="Produits en rupture" value={<span className="num">{shortages.data ? list.length : "—"}</span>} tone={list.length ? "destructive" : undefined} />
+              <Stat label="Ventes exposées" value={<Money value={shortages.data ? exposed : undefined} compact />} />
+              <Stat label="Appels à passer" value={<span className="num">{queue.data ? open.length : "—"}</span>} tone={open.length ? "violet" : undefined} />
+              <Stat label="Appels réglés" value={<span className="num">{queue.data ? `${done.length} / ${calls.length}` : "—"}</span>} tone={calls.length && !open.length ? "success" : undefined} />
+            </StatGrid>
+            {shortages.isLoading ? (
+              <div className="flex flex-col gap-3 px-5 py-5"><Skeleton className="h-5 w-64" /><Skeleton className="h-40 w-full" /></div>
+            ) : !visible.length ? (
+              <EmptyState
+                icon={Siren}
+                title={!list.length ? "Aucune rupture" : tab === "done" ? "Aucun appel réglé pour l'instant" : "Tout est réglé"}
+                description={!list.length ? "Le stock et les arrivages confirmés couvrent les livraisons d'aujourd'hui et de demain." : undefined}
+                action={list.length && tab !== "all" ? <Button size="sm" onClick={() => setTab("all")}>Tout afficher</Button> : undefined}
+              />
+            ) : (
+              <div className="flex flex-col gap-9 px-5 py-5">
+                {visible.map(({ s, rows }) => <ProductBlock key={s.productId} s={s} rows={rows} today={today} sel={sel} onSelect={select} onDial={dial} />)}
               </div>
-            </>
-          )}
-        </PageBody>
-      </div>
+            )}
+          </>
+        )}
+      </PageBody>
       {sel ? (
         <SidePanel
           id="shortages"
           title={brief.data ? callWho(brief.data) : "Appel"}
-          subtitle={brief.data ? brief.data.shortage.shortName : undefined}
+          subtitle={brief.data ? brief.data.shortage.name : undefined}
           onClose={() => setSel("")}
           footer={brief.data && isOpen(brief.data.status)
             ? <Button variant="primary" icon={PhoneOutgoing} onClick={() => dial(sel)}>Appeler {callContact(brief.data) ?? callWho(brief.data)}</Button>
             : undefined}
         >
-          {brief.data ? <CallBriefCard call={brief.data} /> : brief.isError ? <EmptyState compact icon={Siren} title="Appel introuvable" description="La file a été recalculée." /> : <Skeleton className="h-40 w-full" />}
+          {brief.data ? <CallBriefCard call={brief.data} />
+            : brief.isError ? <EmptyState compact icon={Siren} title="Appel introuvable" description="La file a été recalculée." />
+            : <Skeleton className="h-40 w-full" />}
         </SidePanel>
       ) : null}
     </Page>
   );
 }
 
-// ───────── One short product: the numbers, the supplier, the allocation ─────────
+// ───────── One short product ─────────
 
-function ProductBlock({ s, today, sel, onSelect, onDial }: {
-  s: Shortage; today: string; sel: string; onSelect: (id: string) => void; onDial: (id: string) => void;
+function Figure({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <dt className="text-[11px] text-muted-foreground">{label}</dt>
+      <dd className="text-[13px] font-medium">{children}</dd>
+    </div>
+  );
+}
+
+function ProductBlock({ s, rows, today, sel, onSelect, onDial }: {
+  s: Shortage; rows: ShortageLine[]; today: string; sel: string; onSelect: (id: string) => void; onDial: (id: string) => void;
 }) {
   const callOf = useMemo(() => {
     const byOrder = new Map<string, CallSummary>();
@@ -115,8 +142,10 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
     return byOrder;
   }, [s.calls]);
   const supplierCall = s.calls.find((c) => c.kind === "supplier" && c.status !== "cancelled");
-  const rows = useMemo(() => [...s.lines].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)), [s.lines]);
+  const sorted = useMemo(() => [...rows].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)), [rows]);
   const stop = (fn: () => void) => (e: MouseEvent) => { e.stopPropagation(); fn(); };
+  const expected = s.incoming.reduce((n, p) => n + p.qty, 0);
+  const arrival = s.incoming[0];
 
   const columns = useMemo<Column<ShortageLine>[]>(() => [
     {
@@ -129,78 +158,89 @@ function ProductBlock({ s, today, sel, onSelect, onDial }: {
       ),
     },
     {
-      id: "delivery", header: "Livraison", width: 190, hideBelow: 860,
+      id: "delivery", header: "Livraison", width: 200, hideBelow: 820,
       cell: (l) => (
-        <span className="flex items-center gap-2 whitespace-nowrap">
-          <span>{cap(dayWord(l.deliveryDate, today))}</span>
-          {l.truckLeft ? <Badge tone="warning">camion parti {l.truckLeaves}</Badge> : l.truckLeaves ? <span className="text-muted-foreground">départ {l.truckLeaves}</span> : null}
+        <span className="flex items-baseline gap-2 whitespace-nowrap">
+          <span>{dayWord(l.deliveryDate, today)}</span>
+          {l.truckLeft ? <span className="text-[12px] text-warning">camion parti à {hourWord(l.truckLeaves)}</span>
+            : l.truckLeaves ? <span className="text-[12px] text-muted-foreground">départ {hourWord(l.truckLeaves)}</span> : null}
         </span>
       ),
     },
-    { id: "ordered", header: "Commandé", width: 100, numeric: true, hideBelow: 980, cell: (l) => <Qty value={l.ordered} unit={s.unit} /> },
-    { id: "need", header: "Manque", width: 92, numeric: true, cell: (l) => l.state === "settled" ? <span className="text-muted-foreground">—</span> : <Qty value={l.need} unit={s.unit} tone="destructive" /> },
+    { id: "ordered", header: "Commandé", width: 104, numeric: true, hideBelow: 1040, cell: (l) => <Qty value={l.ordered} unit={s.unit} /> },
     {
-      id: "allocated", header: "Livrable", width: 170, numeric: true,
-      cell: (l) => l.state === "settled" ? <span className="text-muted-foreground">réglé</span>
-        : l.allocated ? (
-          <span className="flex items-center justify-end gap-2 whitespace-nowrap">
-            <Qty value={l.allocated} unit={s.unit} className="font-medium" />
-            <span className={cn("text-muted-foreground", l.target && l.target > l.deliveryDate && "text-warning")}>{dayWord(l.target, today)}</span>
-          </span>
-        ) : l.later ? (
-          <span className="flex items-center justify-end gap-2 whitespace-nowrap" title="La marchandise arrive après le départ de son camion">
-            <Qty value={l.later.qty} unit={s.unit} />
-            <span className="text-warning">{dayWord(l.later.date, today)}</span>
-          </span>
-        ) : <span className="text-destructive">rien</span>,
+      id: "need", header: "Manque", width: 96, numeric: true,
+      cell: (l) => (l.state === "settled" ? <span className="text-muted-foreground">—</span> : <Qty value={l.need} unit={s.unit} tone="destructive" className="font-medium" />),
     },
+    { id: "offer", header: "Proposition", width: 250, cell: (l) => <Offer l={l} unit={s.unit} today={today} summary={callOf.get(l.number)?.outcome?.summary} /> },
     {
-      id: "call", header: "Appel", width: 264,
+      id: "call", header: "Appel", width: 150,
       cell: (l) => {
         const c = callOf.get(l.number);
-        if (!c) return <StatusDot tone={l.state === "served" ? "success" : "muted"} label={l.state === "served" ? "Servi, pas d'appel" : l.state === "settled" ? "Réglé" : "Pas d'appel"} />;
-        const st = CALL_STATUS[c.status];
-        return (
-          <span className="flex w-[240px] items-center justify-between gap-2">
-            <StatusDot tone={st.tone} label={st.label} className="shrink-0" />
-            {isOpen(c.status)
-              ? <Button size="sm" icon={PhoneOutgoing} onClick={stop(() => onDial(c.id))}>Appeler</Button>
-              : c.outcome?.summary ? <span className="min-w-0 flex-1 truncate text-right text-[12px] text-muted-foreground" title={String(c.outcome.summary)}>{String(c.outcome.summary)}</span> : null}
-          </span>
-        );
+        if (!c) return l.state === "served" ? <StatusDot tone="success" label="Servi" /> : <span className="text-muted-foreground">—</span>;
+        return <StatusDot tone={CALL_STATUS[c.status].tone} label={CALL_STATUS[c.status].label} />;
+      },
+    },
+    {
+      id: "dial", header: "", width: 44, align: "right",
+      cell: (l) => {
+        const c = callOf.get(l.number);
+        return c && isOpen(c.status) ? <IconButton icon={PhoneOutgoing} label={`Appeler ${c.contact ?? c.who}`} size="sm" onClick={stop(() => onDial(c.id))} /> : null;
       },
     },
   ], [callOf, onDial, s.unit, today]);
 
   const sst = supplierCall ? CALL_STATUS[supplierCall.status] : null;
   return (
-    <Section
-      title={s.name}
-      count={s.lines.length}
-      actions={supplierCall && sst ? (
-        <span className="flex items-center gap-2">
-          <StatusDot tone={sst.tone} label={`Fournisseur : ${sst.label.toLowerCase()}`} />
-          {isOpen(supplierCall.status)
-            ? <Button size="sm" variant="primary" icon={PhoneOutgoing} onClick={() => onDial(supplierCall.id)}>Appeler {supplierCall.contact ?? supplierCall.who}</Button>
-            : <Button size="sm" variant="ghost" onClick={() => onSelect(supplierCall.id)}>Voir l'appel</Button>}
-        </span>
-      ) : undefined}
-    >
-      <p className="mb-2 text-[12.5px] text-muted-foreground">
-        À servir <span className="num text-foreground">{fmtQty(s.demand, s.unit)}</span> · en stock <span className="num text-foreground">{fmtQty(s.freeNow, s.unit)}</span>
-        {s.incoming.map((p) => <span key={p.lineId}> · <span className="num text-foreground">{fmtQty(p.qty, s.unit)}</span> attendus {fmtDate(p.expectedDate)} à {hourWord(p.expectedTime ?? "04:30")}</span>)}
-        {s.draftPurchaseOrders.length ? " · commande fournisseur à confirmer" : ""}
-        {s.gap > 0 ? <> · manque <span className="num font-medium text-destructive">{fmtQty(s.gap, s.unit)}</span></> : null}
-      </p>
-      <DataTable
-        columns={columns}
-        rows={rows}
-        getRowId={(l) => l.lineId}
-        selectedId={rows.find((l) => callOf.get(l.number)?.id === sel)?.lineId ?? null}
-        onRowClick={(l) => { const c = callOf.get(l.number); if (c) onSelect(c.id); }}
-        inset
-        paginate={false}
-      />
-    </Section>
+    <section className="min-w-0">
+      <div className="mb-3 flex flex-wrap items-end gap-x-10 gap-y-3">
+        <div className="min-w-[240px] flex-1">
+          <h2 className="text-[14px] font-semibold leading-5">{s.name}</h2>
+          <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">
+            {s.supplier.name ?? "Fournisseur non renseigné"}
+            {arrival ? ` · arrivage ${dayWord(arrival.expectedDate, today).toLowerCase()} à ${hourWord(arrival.expectedTime ?? "04:30")}` : ""}
+            {s.draftPurchaseOrders.length ? " · commande à confirmer" : ""}
+          </p>
+        </div>
+        <dl className="flex shrink-0 gap-8">
+          <Figure label="À servir"><Qty value={s.demand} unit={s.unit} /></Figure>
+          <Figure label="En stock"><Qty value={s.freeNow} unit={s.unit} /></Figure>
+          <Figure label="Attendu"><Qty value={expected} unit={s.unit} /></Figure>
+          <Figure label="Manque"><Qty value={Math.max(s.gap, 0)} unit={s.unit} tone={s.gap > 0 ? "destructive" : undefined} /></Figure>
+        </dl>
+        {supplierCall && sst ? (
+          <div className="flex shrink-0 items-center gap-3">
+            <StatusDot tone={sst.tone} label={`Fournisseur : ${sst.label.toLowerCase()}`} />
+            {isOpen(supplierCall.status)
+              ? <Button size="sm" icon={PhoneOutgoing} onClick={() => onDial(supplierCall.id)}>Appeler</Button>
+              : <Button size="sm" variant="ghost" onClick={() => onSelect(supplierCall.id)}>Voir l'appel</Button>}
+          </div>
+        ) : null}
+      </div>
+      {sorted.length ? (
+        <DataTable
+          columns={columns}
+          rows={sorted}
+          getRowId={(l) => l.lineId}
+          selectedId={sorted.find((l) => callOf.get(l.number)?.id === sel)?.lineId ?? null}
+          onRowClick={(l) => { const c = callOf.get(l.number); if (c) onSelect(c.id); }}
+          inset
+          paginate={false}
+        />
+      ) : null}
+    </section>
   );
+}
+
+/** What the agent can offer on this line, or what was agreed once the call is settled. */
+function Offer({ l, unit, today, summary }: { l: ShortageLine; unit: string; today: string; summary?: string }) {
+  if (l.state === "settled") {
+    const text = summary ? summary.charAt(0).toUpperCase() + summary.slice(1) : "Réglé";
+    return <span className="block w-[250px] truncate text-secondary-foreground" title={text}>{text}</span>;
+  }
+  const parts: string[] = [];
+  if (l.allocated) parts.push(`${fmtQty(l.allocated, unit)} ${dayWord(l.target ?? l.deliveryDate, today).toLowerCase()}`);
+  if (l.later) parts.push(`${fmtQty(l.later.qty, unit)} ${dayWord(l.later.date, today).toLowerCase()}`);
+  if (!parts.length) return <span className="text-muted-foreground">Rien de disponible</span>;
+  return <span className="block w-[250px] truncate" title={parts.join(" + ")}>{parts.join(" + ")}</span>;
 }

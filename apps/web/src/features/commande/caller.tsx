@@ -16,7 +16,8 @@ interface Contact { name?: string; role?: string; phone?: string }
 interface Caller { type: "client" | "supplier"; clientId?: string; supplierId?: string; name: string; contact?: string; city?: string; status: string; contacts: Contact[] }
 interface BriefLine { productId: string; name: string; qty: number; unit: string; available?: number; short?: boolean }
 interface BriefOrder {
-  orderId: string; number: string; status: "draft" | "confirmed" | "prepared"; deliveryLabel: string; routeName?: string;
+  orderId: string; number: string; status: "draft" | "to_validate" | "confirmed" | "prepared"; deliveryLabel: string; routeName?: string;
+  pendingChanges?: string[];
   lines: BriefLine[]; totalHt: number; belowMinimum?: { minimum: number; missing: number; deliveryFee: number };
 }
 export interface CallerBrief {
@@ -46,7 +47,8 @@ const RULE: Record<ClientRule, { label: string; tone: Tone }> = {
 };
 const ORDER_STATUS: Record<BriefOrder["status"], { label: string; tone: Tone }> = {
   draft: { label: "En cours de prise", tone: "violet" },
-  confirmed: { label: "Confirmée", tone: "success" },
+  to_validate: { label: "Enregistrée, à valider", tone: "warning" },
+  confirmed: { label: "Validée", tone: "success" },
   prepared: { label: "Préparée, non modifiable", tone: "muted" },
 };
 const digits = (phone?: string | null) => (phone ?? "").replace(/\D/g, "");
@@ -98,34 +100,52 @@ export function CallerPicker({ number, clientId }: { number: string | null; clie
 
 interface TtsVoice { id: string; name?: string; category?: string; french: boolean; labels: Record<string, string>; previewUrl?: string }
 interface TtsVoices { provider: string; current?: string; model?: string; voices: TtsVoice[] }
-const SAMPLE = "Gibiers de Sologne, bonjour. Alors, j'ai bien vos 6 faisans, et 2,5 kg de filet de chevreuil à 54 € le kilo, livrés demain avant 7 h. Il vous faut autre chose ?";
+const SAMPLE = "Gibiers de Sologne, bonjour. Alors, j'ai bien vos six faisans, et deux kilos et demi de filet de chevreuil à cinquante-quatre euros le kilo, livrés demain avant sept heures. Ah, et le lièvre, j'en ai plus du tout. Il vous faut autre chose ?";
 
-/** The voice the agent speaks with, for this browser: every voice of the TTS account, French ones first, with a button
- *  to hear it on a real sentence of the trade. The choice goes in the "start" message; TTS_VOICE in .env makes it the default. */
+/** How the voice is rendered: the model, how lively it is, and the sound of the line. Each one is a suffix of the voice
+ *  spec the AI service understands ("<voice id>|model=…|stability=…|effect=…", apps/ai/app/clients/elevenlabs.py). */
+const RENDERINGS = [
+  { value: "", label: "Rendu par défaut", hint: "celui du .env (expressif)" },
+  { value: "model=eleven_v4_turbo", label: "Expressif", hint: "joue le texte, rythme parlé" },
+  { value: "model=eleven_v4_turbo|stability=0.35", label: "Expressif, vivant", hint: "intonation plus libre" },
+  { value: "model=eleven_v4_turbo|stability=0.7", label: "Expressif, posé", hint: "plus régulier" },
+  { value: "model=eleven_v4_turbo|effect=phone", label: "Expressif, ligne téléphonique", hint: "son d'un combiné" },
+  { value: "model=eleven_v4_turbo|stability=0.35|effect=phone", label: "Vivant, ligne téléphonique", hint: "" },
+  { value: "model=eleven_flash_v2_5", label: "Rapide", hint: "ancien réglage, plus lu" },
+  { value: "model=eleven_flash_v2_5|speed=1.08", label: "Rapide, débit soutenu", hint: "" },
+];
+
+/** The voice the agent speaks with, for this browser: every voice of the TTS account (French ones first) and how it is
+ *  rendered, with a button to hear the pair on a sentence of the trade. The choice goes in the "start" message as a
+ *  voice spec; TTS_VOICE and TTS_MODEL in .env make it the default for everyone. */
 export function VoicePicker() {
   const list = useQuery({
     queryKey: ["tts-voices"], staleTime: 300_000, retry: false,
     queryFn: async () => { const r = await fetch(`${AI_BASE}/tts/voices`); if (!r.ok) throw new Error(String(r.status)); return (await r.json()) as TtsVoices; },
   });
-  const [chosen, setChosen] = useState(() => { try { return localStorage.getItem(VOICE_KEY) ?? ""; } catch { return ""; } });
+  const [spec, setSpec] = useState(() => { try { return localStorage.getItem(VOICE_KEY) ?? ""; } catch { return ""; } });
   const [playing, setPlaying] = useState(false);
   const audio = useRef<HTMLAudioElement>();
   if (!list.data?.voices.length) return null;
-  const current = chosen || list.data.current || "";
+  const bar = spec.indexOf("|");
+  const voice = bar < 0 ? spec : spec.slice(0, bar);
+  const rendering = bar < 0 ? "" : spec.slice(bar + 1);
+  const shown = voice || list.data.current || "";
   const options = list.data.voices.map((v) => ({
     value: v.id, label: v.name ?? v.id, group: v.french ? "Voix françaises" : "Autres voix",
     hint: [v.labels.gender, v.labels.age, v.labels.accent, v.labels.descriptive, v.labels.use_case].filter(Boolean).join(" · "),
   }));
-  const choose = (id: string) => {
-    try { if (id) localStorage.setItem(VOICE_KEY, id); else localStorage.removeItem(VOICE_KEY); } catch { /* private mode */ }
-    setChosen(id);
+  const choose = (nextVoice: string, nextRendering: string) => {
+    const next = nextRendering ? `${nextVoice}|${nextRendering}` : nextVoice;
+    try { if (next) localStorage.setItem(VOICE_KEY, next); else localStorage.removeItem(VOICE_KEY); } catch { /* private mode */ }
+    setSpec(next);
     location.reload(); // the voice session reads the voice once, when it connects
   };
   const listen = async () => {
     audio.current?.pause();
     setPlaying(true);
     try {
-      const r = await fetch(`${AI_BASE}/tts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: SAMPLE, voice: current || undefined }) });
+      const r = await fetch(`${AI_BASE}/tts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: SAMPLE, voice: spec || undefined }) });
       const a = new Audio(URL.createObjectURL(await r.blob()));
       audio.current = a;
       a.onended = () => setPlaying(false);
@@ -134,8 +154,9 @@ export function VoicePicker() {
   };
   return (
     <div className="flex items-center gap-1.5">
-      <Select size="sm" filterable value={options.some((o) => o.value === current) ? current : ""} options={options} placeholder="Voix par défaut" onChange={choose} className="w-[190px]" />
-      <IconButton icon={Volume2} label="Écouter cette voix" variant="default" disabled={playing} onClick={() => void listen()} />
+      <Select size="sm" filterable value={options.some((o) => o.value === shown) ? shown : ""} options={options} placeholder="Voix par défaut" onChange={(v) => choose(v, rendering)} className="w-[170px]" />
+      <Select size="sm" value={RENDERINGS.some((o) => o.value === rendering) ? rendering : ""} options={RENDERINGS} placeholder="Rendu par défaut" onChange={(v) => choose(voice, v)} className="w-[170px]" />
+      <IconButton icon={Volume2} label="Écouter cette voix avec ce rendu" variant="default" disabled={playing} onClick={() => void listen()} />
     </div>
   );
 }

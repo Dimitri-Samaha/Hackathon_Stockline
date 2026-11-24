@@ -71,7 +71,13 @@ export interface TurnTimings {
   llmTotalMs?: number;
   ttsFirstByteMs?: number;
   totalMs?: number; // end of caller speech → first agent audio byte
+  llmInputTokens?: number; // voice turns: what the model was sent…
+  llmOutputTokens?: number; // …and wrote (far more than what was said = it was thinking)
+  llmCachedTokens?: number; // read from the provider's prompt cache
 }
+// A voice turn also says whether its first sound was « Euh… » (said because the model was still thinking). Kept out of
+// TurnTimings, whose fields are all numbers (the latency chips read them by key).
+export type VoiceTurnTimings = TurnTimings & { hesitated?: boolean };
 
 export type VoiceServerMessage =
   | { type: "ready"; sessionId: string; stt: string; tts: string; llm: string }
@@ -85,7 +91,7 @@ export type VoiceServerMessage =
   | { type: "agent_tool"; name: string; ok?: boolean; ms?: number; args?: Record<string, unknown> }
   | { type: "agent_audio_start"; mime: string } // binary frames follow
   | { type: "agent_audio_end" }
-  | { type: "agent_done"; text: string; timings: TurnTimings }
+  | { type: "agent_done"; text: string; timings: VoiceTurnTimings }
   | { type: "error"; message: string };
 
 /**

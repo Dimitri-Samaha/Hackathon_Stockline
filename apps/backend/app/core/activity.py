@@ -27,6 +27,12 @@ class Ctx:
 
 SYSTEM_CTX = Ctx(actor="system")
 
+
+def needs_person(ctx: Ctx) -> bool:
+    """The voice agent records, a person validates: nothing it writes on an order or a purchase order is final
+    (services/orders.py, services/purchasing.py)."""
+    return ctx.actor == "voice_agent"
+
 # ───────── Clock ─────────
 
 

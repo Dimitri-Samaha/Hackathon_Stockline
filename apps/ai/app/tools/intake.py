@@ -22,7 +22,8 @@ from .registry import TOOLS, Tool, ToolArgs, ToolContext, tool
 
 INTAKE_TOOL_NAMES = ("identify_caller", "order_add", "order_change", "order_confirm", "stock_price", "hand_over", "take_message")
 UNITS = {"kg": "kg", "piece": "pièce(s)", "box": "colis", "dozen": "douzaine(s)", "liter": "litre(s)", "bunch": "botte(s)"}
-STATUS = {"draft": "en cours, pas encore validée", "confirmed": "confirmée", "prepared": "déjà préparée (non modifiable)"}
+STATUS = {"draft": "en cours de prise", "to_validate": "enregistrée, en attente de validation par l'équipe", "confirmed": "validée",
+          "prepared": "déjà préparée (non modifiable)"}  # fmt: skip
 
 
 WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
@@ -78,6 +79,7 @@ def slim_order(o: dict | None) -> dict | None:
     below = o.get("belowMinimum")
     return without_none({
         "status": STATUS.get(o["status"], o["status"]),
+        "toValidate": "modification enregistrée, en attente de validation par l'équipe" if o.get("pendingChanges") else None,
         "delivery": o.get("deliveryLabel"),
         "lines": [_line(l) for l in o.get("lines", [])],
         "totalHt": o.get("totalHt"),
@@ -193,13 +195,16 @@ async def order_confirm(
     note: str | None = Field(None, description="Consigne de livraison ou numéro de bon donné par le client, à écrire sur la commande"),
 ) -> dict:
     """
-    Valide la commande de l'appelant. À appeler seulement après avoir relu toute la commande et entendu son « oui ». L'ERP vérifie
-    le compte, l'encours, le minimum de commande et une dernière fois le stock. Renvoie « summary » à dire pour conclure ; si
-    « confirmed » est false, « tell » dit pourquoi et quoi répondre.
+    Enregistre la commande de l'appelant. Tu ne valides jamais toi-même : la commande part « en attente de validation », une
+    personne de l'équipe la valide et le client est prévenu à ce moment-là. À appeler seulement après avoir relu toute la
+    commande et entendu son « oui ». L'ERP vérifie le compte, l'encours, le minimum de commande et une dernière fois le stock.
+    Renvoie « summary » à dire pour conclure ; si « recorded » est false, « tell » dit pourquoi et quoi répondre.
     """
     desk = _desk(ctx)
     r = _answer(desk, await ctx.erp.post(f"/api/intake/clients/{_client(ctx)}/confirm", without_none({"orderId": desk.get("orderId"), "note": note})))
-    return without_none({"confirmed": bool(r.get("confirmed")), "summary": r.get("summary"), "tell": r.get("tell"), "order": slim_order(r.get("order"))})
+    recorded = bool(r.get("recorded") or r.get("confirmed"))
+    return without_none({"recorded": recorded, "waitsForValidation": True if recorded and not r.get("confirmed") else None,
+                         "summary": r.get("summary"), "tell": r.get("tell"), "order": slim_order(r.get("order"))})  # fmt: skip
 
 
 @tool

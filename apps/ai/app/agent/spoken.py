@@ -163,8 +163,21 @@ _RULES: list[tuple[re.Pattern, object]] = [
 ]
 
 
+_AUDIO_TAG = re.compile(r"\[([a-z][a-z ,']{1,38})\]")  # « [chuckles] », « [sighs] »: a direction for an expressive voice, not text
+_MARK = ""  # private-use character: no rule below touches it
+
+
 def speakable(text: str) -> str:
-    """What to send to the TTS for `text`: numbers, units, prices, times in words; no ids, no symbols."""
+    """What to send to the TTS for `text`: numbers, units, prices, times in words; no ids, no symbols.
+    Audio tags (« [chuckles] ») are kept as they are: the voice session removes them when the voice cannot act them."""
+    tags: list[str] = []
+
+    def keep(m: re.Match) -> str:
+        tags.append(m[0])
+        return f" {_MARK}{chr(0xE100 + len(tags) - 1)}{_MARK} "
+
+    text = _AUDIO_TAG.sub(keep, text)
     for pattern, repl in _RULES:
         text = pattern.sub(repl, text)  # type: ignore[arg-type]
-    return text.strip().rstrip(",").strip()
+    text = re.sub(rf"\s*{_MARK}(.){_MARK}\s*", lambda m: f" {tags[ord(m[1]) - 0xE100]} ", text)
+    return re.sub(r"\s{2,}", " ", text).strip().rstrip(",").strip()

@@ -46,6 +46,17 @@ async def tts_voices():
     return {"provider": tts.name, "current": getattr(tts, "voice", None), "model": getattr(tts, "model", None), "voices": voices}
 
 
+@router.get("/tts/catalog")
+async def tts_catalog():
+    """The speech models and audio effects this account can use (ElevenLabs). A voice spec selects them:
+    POST /tts {text, voice: "<id>|model=eleven_v4_turbo|stability=0.4|effect=phone"}."""
+    tts = get_tts_client()
+    try:
+        return {"provider": tts.name, "model": getattr(tts, "model", None), **(await tts.catalog() if hasattr(tts, "catalog") else {})}
+    except Exception as e:
+        return JSONResponse(ErrorResponse.of("tts_failed", str(e)), status_code=502)
+
+
 @router.post(
     "/tts",
     response_class=StreamingResponse,
@@ -69,4 +80,5 @@ async def tts(body: TtsRequest):
             async for chunk in chunks:
                 yield chunk
 
-    return StreamingResponse(audio(), media_type=result.mime, headers={"x-ms": str(ms_since(started))})
+    used = getattr(get_tts_client(), "last", None)  # the model and voice that answered (after any fallback)
+    return StreamingResponse(audio(), media_type=result.mime, headers={"x-ms": str(ms_since(started)), **({"x-tts-used": "/".join(used)} if used else {})})

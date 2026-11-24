@@ -14,7 +14,7 @@ export function AlternativesPanel({ order, line, onClose }: { order: OrderDetail
   const { data, isLoading } = useProductAlternatives(line.productId);
   const swap = useDocWrite("sale", order.id, (productId: Id) =>
     api.orders.updateLine(order.id, line.id, { productId, substituteFor: line.substituteFor ?? line.productId }), "Ligne remplacée");
-  const editable = order.status === "draft" || order.status === "confirmed";
+  const editable = order.status === "draft" || order.status === "to_validate" || order.status === "confirmed";
 
   return (
     <SidePanel

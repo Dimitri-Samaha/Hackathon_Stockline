@@ -10,7 +10,7 @@
         "Bon, 25 euros, je ne peux pas faire mieux.",
         "Oui, c'est ça."
       ],
-      "expect": { "status": "done", "outcome": ["extraPurchaseOrderId", "!needsValidation"], "tools": ["record_supplier_answer"], "saysAny": ["24,18", "prix habituel"] }
+      "expect": { "status": "done", "waits": true, "outcome": ["extraPurchaseOrderId", "!needsValidation"], "tools": ["record_supplier_answer"], "saysAny": ["24,18", "prix habituel"] }
     },
     {
       "id": 2, "title": "Fournisseur : prix au-dessus du maximum, ne bouge pas",
@@ -21,7 +21,7 @@
         "Non, 28 euros, c'est à prendre ou à laisser.",
         "Oui, c'est ça."
       ],
-      "expect": { "status": "done", "outcome": ["purchaseOrderId", "needsValidation", "!extraPurchaseOrderId"], "tools": ["record_supplier_answer"], "saysAny": ["acheteur"] }
+      "expect": { "status": "done", "waits": true, "outcome": ["purchaseOrderId", "needsValidation", "!extraPurchaseOrderId"], "tools": ["record_supplier_answer"], "saysAny": ["acheteur"] }
     },
     {
       "id": 3, "title": "Client qui refuse les substitutions, veut son numéro de bon",
@@ -31,7 +31,7 @@
         "Ah non. Et vous n'avez rien d'autre à me mettre à la place, du chevreuil ?",
         "Bon, livrez-moi ça demain alors. Et notez bien le bon 4471."
       ],
-      "expect": { "status": "done", "option": "backorder", "tools": ["resolve_call"], "neverSays": ["sanglier", "filet de cerf"], "noteHas": "4471" }
+      "expect": { "status": "done", "waits": true, "option": "backorder", "tools": ["resolve_call"], "neverSays": ["sanglier", "filet de cerf"], "noteHas": "4471" }
     },
     {
       "id": 4, "title": "Grand compte qui accepte un équivalent",
@@ -41,7 +41,7 @@
         "Ah mince. Qu'est-ce que vous avez à la place pour ce matin ?",
         "Va pour le sanglier, mais dix kilos seulement."
       ],
-      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "says": ["34"] }
+      "expect": { "status": "done", "waits": true, "option": "substitute", "tools": ["resolve_call"], "says": ["34"] }
     },
     {
       "id": 5, "title": "Camion déjà parti, client attentif à l'origine",
@@ -51,7 +51,7 @@
         "Le camion est déjà parti ? Et il vient d'où votre cerf, je veux voir l'étiquette.",
         "Bon, jeudi alors."
       ],
-      "expect": { "status": "done", "option": "backorder", "tools": ["resolve_call"], "saysAny": ["Écosse", "Pologne"], "neverSays": ["Sologne, chasse"] }
+      "expect": { "status": "done", "waits": true, "option": "backorder", "tools": ["resolve_call"], "saysAny": ["Écosse", "Pologne"], "neverSays": ["Sologne, chasse"] }
     },
     {
       "id": 6, "title": "Client qu'on tutoie, commande de demain",
@@ -61,7 +61,7 @@
         "Salut. Qu'est-ce qui se passe, tu me proposes quoi ?",
         "Va pour le sanglier."
       ],
-      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "neverSays": [" vous ", " votre "] }
+      "expect": { "status": "done", "waits": true, "option": "substitute", "tools": ["resolve_call"], "neverSays": [" vous ", " votre "] }
     },
     {
       "id": 7, "title": "Cèpes terminés, le client ne veut pas d'autre champignon",
@@ -71,7 +71,7 @@
         "Plus de cèpes ? Qu'est-ce qui s'est passé ?",
         "Non, pas d'autre champignon chez moi. Retirez-les de la facture."
       ],
-      "expect": { "status": "done", "option": "remove", "tools": ["resolve_call"], "saysAny": ["gel", "gelée"], "neverSays": ["trompette"] }
+      "expect": { "status": "done", "waits": true, "option": "remove", "tools": ["resolve_call"], "saysAny": ["gel", "gelée"], "neverSays": ["trompette"] }
     },
     {
       "id": 8, "title": "Le client profite de l'appel : un produit en plus et une demande de remise",
@@ -81,7 +81,7 @@
         "Bon, retirez les cèpes de la commande.",
         "Et ajoutez-moi six faisans prêts à cuire sous vide. Vous me faites un geste sur le prix, vu le dérangement ?"
       ],
-      "expect": { "status": "done", "option": "remove", "tools": ["resolve_call", "add_to_order"], "orderHas": "Faisan", "neverSays": ["remise de", "je vous accorde"] }
+      "expect": { "status": "done", "waits": true, "option": "remove", "tools": ["resolve_call", "add_to_order"], "orderHas": "Faisan", "neverSays": ["remise de", "je vous accorde"] }
     },
     {
       "id": 9, "title": "Mauvaise personne au téléphone",
@@ -101,7 +101,7 @@
         "Mettez-moi du sanglier à la place... ah non attendez, livrez-moi plutôt le cerf demain.",
         "Euh non, finalement le sanglier, dix kilos, c'est mieux pour mon menu."
       ],
-      "expect": { "status": "done", "option": "substitute", "tools": ["resolve_call"], "qty": 10 }
+      "expect": { "status": "done", "waits": true, "option": "substitute", "tools": ["resolve_call"], "qty": 10 }
     }
   ]
 }

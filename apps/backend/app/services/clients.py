@@ -15,7 +15,7 @@ from app.services.tags import check_tags, tag_label
 
 def is_sale(order: Doc) -> bool:
     """Orders that count as sales (revenue, usual basket…)."""
-    return order["status"] not in ("draft", "cancelled")
+    return order["status"] not in ("draft", "to_validate", "cancelled")
 
 
 def next_delivery_date(client: Doc) -> str:

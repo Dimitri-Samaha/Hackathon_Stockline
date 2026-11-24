@@ -36,9 +36,10 @@ from app.agent import build_system_prompt, run_agent, sanitize_history
 from app.agent.loop import ms_since
 from app.agent.call_types import voice_call_for
 from app.agent.prompts import get_meta
-from app.agent.voice import VoiceCall
+from app.agent.voice import HESITATE_AFTER, MAX_HESITATIONS, VoiceCall
 from app.agent.spoken import speakable
 from app.clients import LLMRequest, STTUpdate, TTSClient, get_llm_client, get_stt_client, get_tts_client
+from app.clients.base import TagFilter, strip_tags
 from app.clients.factory import get_call_llm_client
 from app.config import settings
 from app.schemas import (
@@ -51,6 +52,7 @@ from app.schemas import (
     AudioStartMessage,
     CallerMessage,
     ChatMessage,
+    DoneEvent,
     ErrorEvent,
     ReadyMessage,
     ResetMessage,
@@ -114,6 +116,8 @@ class Conversation:
     voice: str | None = None  # TTS voice of this session (the page's chooser); None = TTS_VOICE / the provider default
     fillers_said: list[str] = field(default_factory=list)  # waiting phrases already used in this call (never twice in a row)
     not_heard: int = 0  # turns in a row where nothing intelligible was heard
+    hesitations: int = 0  # « Euh… » said by the session in this call while the model was thinking
+    hesitated_last: bool = False  # …and whether the previous turn started with one (never two in a row)
     recorder: CallRecorder = field(default_factory=CallRecorder)  # every call is kept in the ERP, then read to update the fiche relation
 
 
@@ -329,10 +333,19 @@ class VoiceConnection:
             call = {**call, "callback": True, "opening": f"{company}, bonjour{' ' + first if first else ''}. {ask}".strip()}
         conv.call_id, conv.call, conv.history = call_id, call, []
 
+    def mark_voice(self, conv: Conversation) -> None:
+        """Before a prompt is built: tell the call whether its voice acts audio tags (« [chuckles] »: the prompt only allows
+        them then) and what the live coach said so far (it becomes a part of the agent's brief)."""
+        state = conv.call if conv.call else conv.intake
+        if state is not None:
+            state["ttsTags"] = bool(get_tts_client().performs_tags(conv.voice))
+            state["coachTips"] = conv.recorder.coach.briefing()  # what the live coach said so far goes in the agent's brief
+
     async def prepare_call(self, conv: Conversation) -> None:
         """While the opening sentence plays, whatever the call: mark an outbound call in progress, send the model a tiny
         request (connection open, prompt in the provider's cache when the other party speaks), and synthesise once the
         phrases this call says without the model."""
+        self.mark_voice(conv)
         vc: VoiceCall | None = voice_call_for(conv.call, conv.intake)
         if not vc:
             return
@@ -360,7 +373,7 @@ class VoiceConnection:
             return
         opening = vc.opening((await get_meta()).get("company") or "Bonjour")
         label, first = vc.label(), vc.first_line
-        conv.fillers_said, conv.not_heard = [], 0
+        conv.fillers_said, conv.not_heard, conv.hesitations, conv.hesitated_last = [], 0, 0, False
         speaker = Speaker(get_tts_client(), self.send, self.send_bytes, conv.voice)
         try:
             await self.send(TranscriptMessage(text=label, final=True))  # opens the turn on the caller track
@@ -370,6 +383,7 @@ class VoiceConnection:
                 ChatMessage(role="assistant", content=opening),
             ]
             conv.recorder.said("us", opening)
+            conv.recorder.listen(conv)  # the coach prepares the first answer while the greeting is being said
             conv.recorder.save(conv)
             task = asyncio.create_task(self.prepare_call(conv))
             self.background.add(task)
@@ -438,6 +452,8 @@ class VoiceConnection:
         working: list[ChatMessage] | None = None
         committed = False
         speaker: Speaker | None = None
+        waiting: asyncio.Task | None = None  # says « Euh… » if the model has written nothing after HESITATE_AFTER seconds
+        hesitated = ""
         try:
             # 1. Speech → text: with a streaming STT only the last words are left to finalize
             if utterance is not None:
@@ -462,15 +478,35 @@ class VoiceConnection:
                 await self.recognise(conv, heard)
             if desk is not None:  # « pour demain », « jeudi » → a date, in code (kept for the rest of the call)
                 desk["saidDate"] = date_said(heard, (await get_meta()).get("today") or "") or desk.get("saidDate")
+            self.mark_voice(conv)
             vc = voice_call_for(conv.call, conv.intake)  # the kind of call decides the prompt, the tools and the waiting phrases
-            conv.recorder.listen(conv)  # the coach starts thinking now, in parallel with the answer: no latency added
+            shown = TagFilter()  # the page shows what is said, not the stage directions
             llm = get_call_llm_client() if vc else get_llm_client()
             tools = vc.tools() if vc else all_tools()
+
+            async def hesitate() -> None:
+                """The model thinks before it answers (seconds, on a hard turn): say what a person says meanwhile."""
+                nonlocal spoken, hesitated
+                await asyncio.sleep(HESITATE_AFTER)
+                if spoken.strip() or conv.hesitated_last or conv.hesitations >= MAX_HESITATIONS:
+                    return
+                conv.hesitations += 1
+                hesitated = vc.hesitation(conv.fillers_said)
+                conv.fillers_said.append(hesitated)
+                timings.hesitated = True
+                spoken += f"{hesitated} "
+                speaker.push(f"{hesitated} ")
+                await self.send(AgentTextMessage(delta=f"{hesitated} "))
+
+            def answering() -> None:
+                if waiting and not waiting.done():
+                    waiting.cancel()
 
             async def say_filler(tool_name: str) -> None:
                 """The model is about to write to the ERP before saying anything: fill the silence, once per turn."""
                 nonlocal spoken
-                if not vc or spoken.strip():
+                answering()
+                if not vc or spoken.replace(hesitated, "", 1).strip():  # after « Euh… » the waiting phrase still goes out
                     return
                 filler = vc.filler(tool_name, conv.fillers_said)  # never the one just used in this call
                 conv.fillers_said.append(filler)
@@ -479,14 +515,17 @@ class VoiceConnection:
                 await self.send(AgentTextMessage(delta=f"{filler} "))
 
             extra = {"call": brief, "on_tool_start": say_filler} if brief else {"intake": desk, "on_tool_start": say_filler} if desk is not None else {}
+            waiting = asyncio.create_task(hesitate()) if vc else None
             async for ev in run_agent(working, llm=llm, tools=tools, mode="voice", actor_name=conv.actor_name, **extra):
                 match ev:
                     case TextEvent(delta=delta):
+                        answering()
                         if timings.llm_first_token_ms is None:
                             timings.llm_first_token_ms = ms_since(llm_start)
                         spoken += delta
                         step_text += delta
-                        await self.send(AgentTextMessage(delta=delta))
+                        if visible := shown.feed(delta):
+                            await self.send(AgentTextMessage(delta=visible))
                         speaker.push(delta)
                     case ToolCallEvent(call=call):
                         await self.send(AgentToolMessage(name=call.name, args=call.arguments))
@@ -500,10 +539,20 @@ class VoiceConnection:
                             await self.send_caller(conv)  # the caller was just identified, or the call's order now exists
                     case ErrorEvent(message=message):
                         await self.send(VoiceErrorMessage(message=message))
+                    case DoneEvent(usage=usage) if usage:
+                        timings.llm_input_tokens, timings.llm_output_tokens = usage.input_tokens, usage.output_tokens
+                        timings.llm_cached_tokens = usage.cache_read_input_tokens
+            answering()
+            conv.hesitated_last = bool(hesitated)
             timings.llm_total_ms = ms_since(llm_start)
+            if visible := shown.flush():
+                await self.send(AgentTextMessage(delta=visible))
             conv.history = trim(working)
             committed = True
-            conv.recorder.said("us", spoken)
+            conv.recorder.said("us", strip_tags(spoken.replace(hesitated, "", 1)))  # the record keeps what was answered
+            # The coach reads the turn now, while the answer is being said and the caller talks: its advice, drawn from his
+            # fiche, is ready for the NEXT answer (never awaited: no latency added).
+            conv.recorder.listen(conv)
             conv.recorder.save(conv)  # in the background: the call record in the ERP is one turn behind at most
             conv.recorder.end_after(conv)  # no new turn for a while = the call is over, the analyst updates the fiche
 
@@ -512,7 +561,7 @@ class VoiceConnection:
             timings.tts_first_byte_ms = speaker.tts_first_byte_ms
             if speaker.first_byte_at:
                 timings.total_ms = int((speaker.first_byte_at - t0) * 1000 + 0.5)
-            await self.send(AgentDoneMessage(text=spoken.strip(), timings=timings))
+            await self.send(AgentDoneMessage(text=strip_tags(spoken), timings=timings))
 
         except asyncio.CancelledError:
             # Interrupted: keep what was heard, the tool rounds already done (an order the agent created must stay
@@ -531,7 +580,8 @@ class VoiceConnection:
                     kept = [*kept, ChatMessage(role="assistant", content=f"{said} …")]
                 conv.history = trim(kept)
                 if spoken.strip():
-                    conv.recorder.said("us", f"{spoken.strip()} …")  # cut off by the caller
+                    conv.recorder.said("us", f"{strip_tags(spoken)} …")  # cut off by the caller
+                conv.recorder.listen(conv)
                 conv.recorder.save(conv)
             if speaker:
                 await speaker.stop()
@@ -539,6 +589,8 @@ class VoiceConnection:
         except Exception as e:
             await self.send(VoiceErrorMessage(message=str(e) or type(e).__name__))
         finally:
+            if waiting and not waiting.done():
+                waiting.cancel()
             if utterance:
                 utterance.cancel()  # interrupted while transcribing: close the provider stream
 
@@ -553,6 +605,7 @@ class Speaker:
                  voice: str | None = None):  # fmt: skip
         self.tts, self.send, self.send_bytes = tts, send, send_bytes
         self.voice = voice or settings.tts.voice or None
+        self.tags = bool(tts.performs_tags(self.voice))  # an expressive voice acts « [chuckles] »; any other would read it aloud
         self.said: list[str] = []  # the sentences whose audio started going out, in order
         self.previous = ""  # what was said just before, given to the TTS so the next sentence keeps the same intonation
         self.buffer = ""
@@ -599,6 +652,8 @@ class Speaker:
             tts_start = time.perf_counter()
             try:
                 said = speakable(sentence)  # digits, units, prices, times → words (agent/spoken.py)
+                if not self.tags:
+                    said = strip_tags(said)
                 if not said:
                     continue
                 if cached := AUDIO_CACHE.get((self.voice or "", said)):  # a waiting phrase: its audio is ready, no request

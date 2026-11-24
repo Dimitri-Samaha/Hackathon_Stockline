@@ -66,7 +66,7 @@ def test_call_tools_are_separate_from_the_general_ones():
 
 def test_call_prompt_is_short_and_holds_the_brief():
     prompt = build_call_prompt(CLIENT_CALL, "Gibiers de Sologne", "mardi 24 novembre 2026")
-    assert len(prompt) < 9000  # ≈ 2 000 tokens, against ≈ 27 000 for the general prompt
+    assert len(prompt) < 10000  # ≈ 2 300 tokens, against ≈ 27 000 for the general prompt
     for needle in ("Monique Robin", "refuse toute substitution", "numéro de bon", "optionCode=backorder", "quantité maximum 19,5",
                    "non renseignée (ne rien inventer)", "Vouvoie", "Claire Brossier", "se terminant par 534"):  # fmt: skip
         assert needle in prompt
@@ -193,7 +193,7 @@ async def test_outbound_call_opening_then_resolution(session):
     assert texts.startswith("Très bien. ")  # the filler, said before the ERP write
     assert "19,5 kg livrés demain" in texts
     request = llm.requests[0]
-    assert "Fiche d'appel — CLIENT" in request.system and len(request.system) < 9000
+    assert "Fiche d'appel — CLIENT" in request.system and len(request.system) < 10000
     assert [t.name for t in request.tools][:2] == ["resolve_call", "call_outcome"]
     assert [m.role for m in conv.history] == ["user", "assistant", "user", "assistant", "tool", "assistant"]
 

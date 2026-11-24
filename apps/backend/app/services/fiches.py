@@ -49,7 +49,8 @@ def _lines(body: str) -> list[str]:
 
 
 def _sentences(text: str) -> list[str]:
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text or "") if len(s.strip()) > 3]
+    # a sentence ends where the next one starts with a capital: « Livré mar., ven. » stays one sentence
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý«])", text or "") if len(s.strip()) > 3]
 
 
 def seed_insights(party_type: str, party: Doc) -> list[Doc]:
@@ -230,6 +231,8 @@ def _history_events(party_type: str, party_id: str) -> list[Doc]:
     per_type: dict[str, int] = {}
     out = []
     for e in rows:
+        if e.get("channel") == "voice_agent" or "enregistre" in (e.get("tags") or []):
+            continue  # written during a recorded call: that call is read on its own, with its transcript as proof
         per_type[e["type"]] = per_type.get(e["type"], 0) + 1
         if per_type[e["type"]] > _HISTORY_PER_TYPE or len(out) >= _HISTORY_MAX:
             continue

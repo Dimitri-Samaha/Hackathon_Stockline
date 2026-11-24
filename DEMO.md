@@ -18,9 +18,9 @@ Tout part de la page **Cellule rupture** : http://localhost:5173/shortages
 | 0:00 | Cellule rupture | « Il est 6 h 30. 97 kilos de pavé de cerf commandés, zéro en stock, 50 kilos confirmés pour demain. Le camion de Paris est parti à 5 h 30, celui de Sologne part à 7 h. Aujourd'hui, personne n'appelle avant 7 h. » | Regarde |
 | 0:30 | Tableau du pavé de cerf | « Le moteur a déjà décidé qui reçoit quoi, et pourquoi : une raison par client. Ce n'est pas le modèle qui décide, c'est du code qu'on peut relire. » Cliquer une ligne : la fiche d'appel s'ouvre. | Lit la fiche |
 | 1:00 | `Appeler Stéphane Kowalski` | « Vous êtes le fournisseur. Dites ce que vous voulez : une quantité, une date, un prix. » | Joue le fournisseur. À tester : annoncer un prix trop haut (28 €) |
-| 2:00 | Retour Cellule rupture | « Le bon d'achat est créé. Le tableau s'est recalculé : regardez qui est servi maintenant. » | Regarde le tableau changer |
+| 2:00 | Retour Cellule rupture | « Le bon d'achat est enregistré, à valider par l'acheteur : l'agent ne valide rien seul. Il compte déjà : le tableau s'est recalculé, regardez qui est servi maintenant. » Ouvrir Achats, onglet « À valider », cliquer Valider. | Regarde le tableau changer |
 | 2:15 | `Appeler Monique Robin` (Domaine de Sologne) | « Vous êtes une chef qui refuse toute substitution. Essayez de lui faire proposer autre chose. » | Demande du chevreuil, une remise, change d'avis |
-| 3:30 | Voix, colonne de droite | « La commande de reliquat est créée, la réclamation est résolue, tout est dans l'ERP. Et voici la latence de chaque tour. » | Lit les puces de latence |
+| 3:30 | Voix, colonne de droite | « La commande de reliquat est enregistrée, à valider, la réclamation est résolue, tout est dans l'ERP. L'agent a dit à la cliente qu'elle serait prévenue : on valide en un clic (Commandes, onglet « À valider »). Et voici la latence de chaque tour. » | Lit les puces de latence |
 | 3:45 | Cellule rupture | « Deux appels réglés, sept à passer. L'agent fait la file avant le départ du dernier camion. » | |
 
 Si le jury veut autre chose : n'importe quel appel de la file marche. Les plus parlants :

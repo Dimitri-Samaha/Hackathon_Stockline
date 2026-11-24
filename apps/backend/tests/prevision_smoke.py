@@ -95,8 +95,9 @@ check("planning twice creates nothing new", status == 200 and again["created"] =
 hare = next(c for c in early.values() if c["productId"] == lievre["productId"])
 status, res = call("POST", f"/api/calls/{hare['id']}/supplier-answer", {"confirmedQty": 42, "date": "2026-11-26", "time": "avant 4 h"})
 po = call("GET", f"/api/purchase-orders/{res['call']['outcome'].get('purchaseOrderId', '-')}")[1] if status == 200 else {}
-check("lièvre: the supplier confirms → the draft purchase order is sent", status == 200 and res["call"]["status"] == "done" and po.get("status") == "sent", res)
-check("lièvre is now covered and off the sheet (on the dock at 4 h, loadable at 5 h, before the 05:30 truck)", "LIE-PL" not in sheet_lines())
+check("lièvre: the supplier confirms → the draft purchase order is recorded « à valider » (the voice agent does not send it)",
+      status == 200 and res["call"]["status"] == "done" and po.get("status") == "to_validate" and res["call"]["outcome"].get("toValidate"), po.get("status"))
+check("lièvre is now covered and off the sheet: what waits for validation counts (on the dock at 4 h, loadable at 5 h, before the 05:30 truck)", "LIE-PL" not in sheet_lines())
 
 br = next(c for c in early.values() if c["productId"] == bresse["productId"])
 status, res = call("POST", f"/api/calls/{br['id']}/supplier-answer",

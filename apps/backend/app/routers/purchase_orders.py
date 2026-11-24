@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query
 
 from app.core.listing import ListDep, Page
 from app.dependencies import CtxDep, data
-from app.schemas.inputs import PurchaseOrderInput, PurchaseOrderLineInput, PurchaseOrderLinePatch, PurchaseOrderPatch, ReceiveInput
+from app.schemas.inputs import PurchaseOrderInput, PurchaseOrderLineInput, PurchaseOrderLinePatch, PurchaseOrderPatch, ReceiveInput, RejectInput
 from app.schemas.views import PurchaseOrderDetail, PurchaseOrderSummary
 from app.services import purchasing
 
@@ -57,7 +57,20 @@ async def delete_purchase_line(id: str, line_id: str, ctx: CtxDep):
 
 @router.post("/{id}/send", response_model=PurchaseOrderDetail)
 async def send_purchase_order(id: str, ctx: CtxDep):
+    """Asked by the voice agent, the purchase order is only recorded « à valider » (to_validate): a person validates."""
     return purchasing.send_purchase_order(ctx, id)
+
+
+@router.post("/{id}/validate", response_model=PurchaseOrderDetail)
+async def validate_purchase_order(id: str, ctx: CtxDep):
+    """A person accepts what the voice agent recorded (a purchase order « à valider », or its change on a sent one)."""
+    return purchasing.validate_purchase_order(ctx, id)
+
+
+@router.post("/{id}/reject", response_model=PurchaseOrderDetail)
+async def reject_purchase_order(id: str, ctx: CtxDep, body: RejectInput | None = None):
+    """A person refuses it: the purchase order « à valider » is cancelled, the agent's change is undone."""
+    return purchasing.reject_purchase_order(ctx, id, data(body).get("reason"))
 
 
 @router.post("/{id}/receive", response_model=PurchaseOrderDetail)

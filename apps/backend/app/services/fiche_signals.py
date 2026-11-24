@@ -28,7 +28,7 @@ LATE_DAYS = 5  # an invoice paid more than 5 days after its due date counts as l
 
 
 def _sale(o: Doc) -> bool:
-    return o["status"] not in ("draft", "cancelled")
+    return o["status"] not in ("draft", "to_validate", "cancelled")
 
 
 @per_data_version
@@ -335,7 +335,7 @@ def client_levers(s: Doc) -> list[Doc]:
 def supplier_signals(supplier: Doc) -> Doc:
     t, sid, idx = today(), supplier["id"], _index()
     d12, d24 = add_days(t, -365), add_days(t, -730)
-    pos = [po for po in idx["pos"].get(sid, []) if po["status"] not in ("draft", "cancelled")]
+    pos = [po for po in idx["pos"].get(sid, []) if po["status"] not in ("draft", "to_validate", "cancelled")]
     cur = [po for po in pos if d12 < to_date(po["createdAt"]) <= t]
     prev = [po for po in pos if d24 < to_date(po["createdAt"]) <= d12]
     spend, spend_prev = sum(po["totalHt"] for po in cur), sum(po["totalHt"] for po in prev)

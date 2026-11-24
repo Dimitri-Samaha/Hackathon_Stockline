@@ -82,7 +82,7 @@ Chaque page lit l'API ERP. Les filtres sont dans l'URL (on peut partager un lien
   Après préparation, la colonne « préparé » reçoit les poids réels.
 - **Actions** : Confirmer → Préparer → Livrer → Facturer ; Annuler (deux clics) ; « Voir la facture ».
 - **API** : `GET /api/orders/{id}`, `PATCH /api/orders/{id}`, `POST|PATCH|DELETE /api/orders/{id}/lines…`,
-  `POST /api/orders/{id}/confirm|prepare|deliver|invoice|cancel`, `GET /api/products/{id}/alternatives`,
+  `POST /api/orders/{id}/confirm|submit|validate|reject|prepare|deliver|invoice|cancel`, `GET /api/products/{id}/alternatives`,
   `GET /api/prices/resolve`, `GET /api/clients/{id}/usual`.
 
 ### Clients — `/clients`
@@ -138,7 +138,7 @@ Quatre onglets :
   note, lots reçus ; actions Envoyer, Réceptionner (mode réception ligne par ligne, réception partielle possible),
   Annuler.
 - **API** : `GET|POST /api/purchase-orders`, `GET|PATCH /api/purchase-orders/{id}`, lignes,
-  `POST /api/purchase-orders/{id}/send|receive|cancel`, `GET /api/suppliers/{id}/usual`.
+  `POST /api/purchase-orders/{id}/send|validate|reject|receive|cancel`, `GET /api/suppliers/{id}/usual`.
 
 ### Fournisseurs — `/suppliers` et `/suppliers/:id`
 - **Liste** : nom, ville, catégories, délai, conditions, minimum de commande. Filtres : recherche, catégorie, groupe.
@@ -210,13 +210,34 @@ draft ──confirm──▶ confirmed ──prepare──▶ prepared ──del
   └──────cancel────────┴──────────cancel──────────┘ (depuis draft, confirmed, prepared)
 ```
 
+**L'agent vocal enregistre, une personne valide.** Une commande prise par l'agent vocal (acteur `voice_agent`) ne passe jamais
+en `confirmed` par lui :
+
+```
+draft ──submit──▶ to_validate ──validate (une personne)──▶ confirmed          to_validate ──reject──▶ cancelled
+```
+
+- `to_validate` (« à valider ») compte déjà comme une commande confirmée pour tout ce qui planifie : stock réservé, ce qu'on peut
+  promettre, ruptures, prévision. Elle n'est sur aucune tournée et ne se prépare pas tant qu'une personne ne l'a pas validée.
+- Un `confirm` demandé par l'agent vocal ne confirme pas : il enregistre « à valider ». `validate` et `reject` demandés par lui
+  renvoient `409 human_validation_required`.
+- Ce que l'agent vocal change sur une commande déjà validée (`confirmed`, `prepared`) est appliqué tout de suite et la commande
+  est marquée `pendingValidation` : `{since, by, changes: [texte], before}`. `validate` garde le changement ; `reject` remet la
+  commande telle qu'elle était (`before`), y compris une commande que l'agent avait annulée.
+- L'onglet « À valider » (`GET /api/orders?status=to_validate`) liste les deux : les commandes en attente et les commandes
+  validées que l'agent a modifiées depuis.
+- À la validation ou au refus, l'ERP écrit dans l'historique du client une ligne ouverte « À prévenir : commande validée » :
+  l'agent a dit au client qu'il serait prévenu. L'ERP n'envoie rien lui-même.
+
 | Action | Depuis | Effet |
 |---|---|---|
 | `POST /api/orders` | — | Crée en `draft`. Prix de chaque ligne résolu (§3.4). `deliveryDate` par défaut = prochain jour de livraison du client strictement après aujourd'hui (demain s'il n'en a pas). `source` par défaut = `voice_agent` si l'acteur est `voice_agent`, sinon `manual`. |
 | `PATCH /api/orders/{id}` | `draft`, `confirmed` | Date de livraison, note. Une commande confirmée qui change de date change de tournée. |
 | Ajouter / retirer une ligne | `draft`, `confirmed` | Retirer la dernière ligne d'une commande confirmée : `409 empty_order` (annulez plutôt). |
 | Modifier une ligne | `draft`, `confirmed` ; en `prepared` seulement `preparedQty` et `note` | Changer `productId` recalcule le prix. |
-| `confirm` | `draft` | Exige ≥ 1 ligne (`409 empty_order`). Réserve le stock (calculé, voir §3.3). Pose la commande sur la tournée de la zone du client à la date de livraison. |
+| `submit` | `draft` | Exige ≥ 1 ligne. Passe en `to_validate` : enregistrée, en attente d'une personne. |
+| `validate` · `reject` | `to_validate`, ou une commande marquée `pendingValidation` | Une personne accepte ou refuse ce que l'agent vocal a enregistré (voir plus haut). |
+| `confirm` | `draft`, `to_validate` | Exige ≥ 1 ligne (`409 empty_order`). Réserve le stock (calculé, voir §3.3). Pose la commande sur la tournée de la zone du client à la date de livraison. |
 | `prepare` | `confirmed` | Saisit les poids réels (`preparedQty`) ; une ligne non listée = préparée comme commandée. Le total suit les poids réels. |
 | `deliver` | `confirmed`, `prepared` | Sort le stock des lots en FEFO (mouvements `sale`). Si le stock physique manque, la livraison passe quand même et le journal le signale. L'arrêt de tournée passe `delivered`. |
 | `invoice` | `delivered` | Crée une facture (`issued`) et passe la commande en `invoiced`. |
@@ -243,6 +264,11 @@ draft ──send──▶ sent ──receive──▶ partially_received ──r
 draft | sent | partially_received ──cancel──▶ cancelled   (les lots déjà reçus restent en stock)
 ```
 
+- **Même règle que pour les ventes** : ce qu'un fournisseur promet au téléphone à l'agent vocal devient une commande d'achat
+  `to_validate` (« à valider »), que l'acheteur valide (`validate`, elle passe en `sent`) ou refuse (`reject`, `cancelled`).
+  Elle compte déjà comme un arrivage attendu pour ce qu'on peut promettre aux clients, les ruptures et la prévision. Une
+  commande déjà envoyée dont l'agent change la quantité, la date ou l'heure est marquée `pendingValidation`. Un `send` demandé
+  par l'agent vocal n'envoie pas. À la validation, une ligne « À prévenir » est écrite dans l'historique du fournisseur.
 - Création en `draft` ; lignes facultatives. Prix par défaut = tarif du fournisseur (`SupplierPrice`), sinon coût
   de référence du produit. `expectedDate` par défaut = aujourd'hui + `leadTimeDays` du fournisseur.
 - Lignes modifiables en `draft` seulement ; `expectedDate` et `note` en `draft` ou `sent`.
@@ -267,9 +293,9 @@ Le stock est fait de **lots** (`Lot`). Un lot = une entrée d'un produit, avec u
 | Grandeur | Calcul |
 |---|---|
 | `onHand` (physique) | Σ `qtyRemaining` des lots |
-| `reserved` (réservé) | Σ quantités des lignes des commandes `confirmed` et `prepared` |
+| `reserved` (réservé) | Σ quantités des lignes des commandes `to_validate`, `confirmed` et `prepared` |
 | `available` (disponible) | `onHand` − `reserved` |
-| `incoming` (entrant) | Σ (`qty` − `receivedQty`) des achats `sent` et `partially_received` |
+| `incoming` (entrant) | Σ (`qty` − `receivedQty`) des achats `to_validate`, `sent` et `partially_received` |
 | `nextExpiry` | DLC du premier lot encore en stock |
 
 - La réservation n'est pas stockée : elle découle du statut des commandes. Annuler ou livrer la libère.
@@ -503,7 +529,7 @@ Liste à jour : `GET http://localhost:4100/tools`.
 | `log_supplier_event` | Enregistre un événement fournisseur | `POST /api/suppliers/{id}/events` |
 | `create_draft_order` | Crée une pré-commande (`draft`) avec ou sans lignes | `POST /api/orders` |
 | `add_order_line` | Ajoute une ligne à une commande | `POST /api/orders/{id}/lines` |
-| `confirm_order` | Confirme (après accord explicite sur le récapitulatif) ; renvoie les alertes | `POST /api/orders/{id}/confirm` |
+| `confirm_order` | Confirme (après accord explicite sur le récapitulatif) ; renvoie les alertes. Par la voix : enregistre « à valider » | `POST /api/orders/{id}/confirm` |
 | `get_order` | Détail d'une commande : lignes, statut, total, alertes | `GET /api/orders/{id}` |
 
 Ce que l'agent **ne peut pas** faire aujourd'hui (pas d'outil) : modifier ou retirer une ligne, annuler, préparer,
@@ -662,6 +688,7 @@ curl -s 'localhost:4000/api/orders?status=delivered&envelope=1&limit=1' | jq .to
 | PATCH | `/orders/{id}` | date de livraison, note |
 | POST / PATCH / DELETE | `/orders/{id}/lines[/{lineId}]` | lignes |
 | POST | `/orders/{id}/confirm` · `/prepare` · `/deliver` · `/invoice` · `/cancel` | cycle de vie |
+| POST | `/orders/{id}/submit` · `/validate` · `/reject` | « à valider » : l'agent vocal enregistre, une personne valide ou refuse |
 
 **Achats**
 | Méthode | Chemin | Rôle |
@@ -672,6 +699,7 @@ curl -s 'localhost:4000/api/orders?status=delivered&envelope=1&limit=1' | jq .to
 | PATCH | `/purchase-orders/{id}` | date attendue, note |
 | POST / PATCH / DELETE | `/purchase-orders/{id}/lines[/{lineId}]` | lignes (brouillon) |
 | POST | `/purchase-orders/{id}/send` · `/receive` · `/cancel` | cycle de vie |
+| POST | `/purchase-orders/{id}/validate` · `/reject` | « à valider » : l'acheteur valide (envoie) ou refuse ce que l'agent vocal a enregistré |
 
 **Facturation**
 | Méthode | Chemin | Rôle |

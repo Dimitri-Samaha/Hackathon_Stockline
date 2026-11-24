@@ -249,11 +249,13 @@ def _stop_info(order: Doc) -> Doc:
 
 
 def _incoming(product_id: str) -> tuple[list[Doc], list[Doc]]:
-    """(confirmed incoming, draft purchase orders) for a product, oldest expected date first."""
+    """(expected supply, draft purchase orders) for a product, oldest expected date first. Expected = sent, partly
+    received, and « à valider »: what a supplier committed to on the phone, recorded by the voice agent and waiting for the
+    buyer, already counts for what can be promised (the promise itself waits for a person too)."""
     t = today()
     incoming, drafts = [], []
     for po in crud.purchase_orders.rows.values():
-        if po["status"] not in ("draft", "sent", "partially_received"):
+        if po["status"] not in ("draft", "to_validate", "sent", "partially_received"):
             continue
         for l in po["lines"]:
             if l["productId"] != product_id:
@@ -373,7 +375,7 @@ def _analyse(product_id: str) -> Doc | None:
     picked = 0.0
     horizon = add_days(t, HORIZON_DAYS)
     for o in crud.orders.rows.values():
-        if o["status"] not in ("confirmed", "prepared") or o["deliveryDate"] < t:
+        if o["status"] not in ("to_validate", "confirmed", "prepared") or o["deliveryDate"] < t:
             continue
         if o["deliveryDate"] > horizon and o["id"] not in committed_orders:
             continue  # further than tomorrow: La prévision handles it (services/forecast.py)
@@ -550,12 +552,15 @@ def _options(s: Doc, i: Doc) -> list[Doc]:
             })  # fmt: skip
         if i.get("later"):  # what we cannot put on his truck can go on a later tour, with an order he already has that day if any
             later = i["later"]
+            uncovered = round3(need - alloc - later["qty"])  # what we cannot deliver at all, even later
             joins = next((o for o in _upcoming_orders(i["clientId"], i["orderId"]) if o["deliveryDate"] == later["date"]), None)
             options.append(compact({
                 "code": "backorder", "qty": later["qty"], "date": later["date"], "unitPrice": i["unitPrice"],
                 "withPartial": True if alloc > 0 else None, "joinsOrder": joins["number"] if joins else None,
-                "label": f"{'le reste, ' if alloc > 0 and later['qty'] >= need - alloc else ''}{fr_qty(later['qty'], unit)} de {s['shortName']}{' de plus' if 0 < alloc and later['qty'] < need - alloc else ''} livrés {fr_date(later['date'])}"
-                + (", avec sa commande déjà prévue ce jour-là" if joins else ""),
+                "notCovered": uncovered if uncovered > 0 else None,
+                "label": f"{'le reste, ' if alloc > 0 and uncovered <= 0 else ''}{fr_qty(later['qty'], unit)} de {s['shortName']}{' de plus' if alloc > 0 and uncovered > 0 else ''} livrés {fr_date(later['date'])}"
+                + (", avec sa commande déjà prévue ce jour-là" if joins else "")
+                + (f" ; les {fr_qty(uncovered, unit)} restants, nous ne pourrons pas les livrer" if uncovered > 0 else ""),
             }))  # fmt: skip
 
     # A substitute only for clients who accept them, and only if it can still get on the truck.
@@ -592,7 +597,7 @@ def _upcoming_orders(client_id: str, exclude_id: str | None = None) -> list[Doc]
     rows = [
         {"id": o["id"], "number": o["number"], "deliveryDate": o["deliveryDate"], "status": o["status"], "lineCount": len(o["lines"])}
         for o in crud.orders.rows.values()
-        if o["clientId"] == client_id and o["id"] != exclude_id and o["status"] in ("draft", "confirmed") and o["deliveryDate"] > t
+        if o["clientId"] == client_id and o["id"] != exclude_id and o["status"] in ("draft", "to_validate", "confirmed") and o["deliveryDate"] > t
     ]  # fmt: skip
     return sorted(rows, key=lambda o: o["deliveryDate"])[:3]
 
@@ -635,16 +640,16 @@ def _client_brief(s: Doc, i: Doc, n: int) -> Doc:
     day = "ce matin" if i["deliveryDate"] == today() else when
     you = "t'" if tu else "vous "
     if on_time > 0:
-        can = f"Nous pouvons {you}en livrer {fr_qty(on_time, s['unit'])}."
+        can = f"On peut {you}en livrer {fr_qty(on_time, s['unit'])}."
     elif (i.get("prepared") or 0) >= 1:
         can = f"Il y en a {fr_qty(i['prepared'], s['unit'])} dans {'ta' if tu else 'votre'} livraison."
     else:
-        can = f"Nous ne pourrons pas {you}en livrer {day}."
+        can = f"On ne pourra pas {you}en livrer {day}."
     opening = (
         f"Bonjour{' ' + first_name if tu and first_name else ''}, c'est {company}. "
-        f"{'Je t’appelle au sujet de ta' if tu else 'Je vous appelle au sujet de votre'} commande "
+        f"{'Je t’appelle pour ta' if tu else 'Je vous appelle pour votre'} commande "
         f"{'de ce matin' if i['deliveryDate'] == today() else 'de ' + when} : "
-        f"nous n'avons pas assez de {s['shortName']} pour {'te' if tu else 'vous'} livrer les {fr_qty(i['ordered'], s['unit'])}. {can}"
+        f"on n'a pas assez de {s['shortName']} pour {'te' if tu else 'vous'} livrer les {fr_qty(i['ordered'], s['unit'])}. {can}"
     )
     others = [crud.products.rows[l["productId"]]["name"] for l in order["lines"] if l["id"] != i["lineId"] and l["productId"] in crud.products.rows]
     return {
@@ -877,6 +882,10 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
     too_expensive = price is not None and price > usual * PRICE_TOLERANCE
     said: list[str] = []
     result: Doc = {}
+    # The voice agent records, the buyer validates: what it « orders » here is a purchase order « à valider », which
+    # already counts as expected supply (purchasing.send_purchase_order does not send when the agent asks).
+    waits = orders.needs_person(ctx)
+    ordered, to_validate = ("enregistrés", " (commande à valider par l'acheteur)") if waits else ("commandés", "")
 
     def edit_line(po: Doc, line_id: str, qty: float | None, date_: str | None, unit_price: float | None, note: str) -> Doc:
         lines = [
@@ -905,18 +914,28 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
     hour = parse_hour(input.get("time"))  # an hour clearly announced on the phone replaces the 04:30 default
     stamp = f"Confirmé par téléphone ({ctx.actor_name or 'agent vocal'})" + (f" : {input['time']}" if input.get("time") else "")
 
-    if po and po["status"] in ("sent", "partially_received"):
+    if po and po["status"] in ("to_validate", "sent", "partially_received"):
         qty = confirmed if confirmed is not None and abs(confirmed - ref["qty"]) > 1e-6 else None
+        before = purchasing.snapshot(po)
         edit_line(po, ref["lineId"], qty, when, None, stamp)
         result["purchaseOrderId"] = po["id"]
         said.append(f"{fr_qty(confirmed if confirmed is not None else ref['qty'], unit)} confirmés {at(when or ref['expectedDate'], hour)}")
+        moved = qty is not None or (when and when != po.get("expectedDate")) or (hour and hour != po.get("expectedTime"))
+        if moved and waits and po["status"] != "to_validate":  # a sent order changed on the supplier's word: for the buyer to validate
+            purchasing.flag_pending(ctx, po["id"], f"{said[-1]}, annoncé par le fournisseur au téléphone", before)
+            result["toValidate"] = True
+            said[-1] += " (changement à valider par l'acheteur)"
+        elif waits and po["status"] == "to_validate":
+            result["toValidate"] = True
     elif po and po["status"] == "draft":
         qty = confirmed if confirmed is not None else input.get("extraQty")
         if qty and qty > 0 and not too_expensive:
             edit_line(po, ref["lineId"], qty, when, price, stamp)
             purchasing.send_purchase_order(ctx, po["id"])
             result["purchaseOrderId"] = po["id"]
-            said.append(f"{fr_qty(qty, unit)} commandés {at(when or ref['expectedDate'], hour)}")
+            said.append(f"{fr_qty(qty, unit)} {ordered} {at(when or ref['expectedDate'], hour)}{to_validate}")
+            if waits:
+                result["toValidate"] = True
         elif qty and qty > 0:
             edit_line(po, ref["lineId"], qty, when, price, f"Prix annoncé {fr_num(price)} € : à valider par l'acheteur")
             result["needsValidation"] = po["id"]
@@ -942,7 +961,9 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
         else:
             purchasing.send_purchase_order(ctx, created["id"])
             result["extraPurchaseOrderId"] = created["id"]
-            said.append(f"{fr_qty(extra, unit)} de plus commandés {at(created['expectedDate'], extra_hour)}")
+            said.append(f"{fr_qty(extra, unit)} de plus {ordered} {at(created['expectedDate'], extra_hour)}{to_validate}")
+            if waits:
+                result["toValidate"] = True
     if not said:
         said.append("rien de confirmé")
 
@@ -956,6 +977,8 @@ def supplier_answer(ctx: Ctx, id: str, input: Doc) -> Doc:
         "productIds": [product["id"]],
     }))  # fmt: skip
     status = "escalated" if result.get("needsValidation") and len(result) == 1 else "done"
+    if result.get("toValidate"):
+        summary += ". Le fournisseur est prévenu dès que l'acheteur a validé"
     crud.calls.put({**call, "status": status, "outcome": compact({**result, "answer": compact(input), "summary": summary, "supplierEventId": ev["id"]}), "updatedAt": now()})
     _plan(ctx, product["id"])  # the supply changed: refresh the client calls
     return {
@@ -1006,12 +1029,18 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
     prepared = order["status"] == "prepared"
     result: Doc = {"optionCode": code}
     extra = f" {input['note']}" if input.get("note") else ""
+    # The voice agent records, a person validates: its changes are applied (the allocation of the others depends on
+    # them) and each order it touched is marked « modification à valider », with what it was before.
+    waits = orders.needs_person(ctx)
+    was: dict[str, tuple[Doc, int]] = {order["id"]: (orders.snapshot(order), orders.pending_count(order))}
 
     def later_delivery(q: float, date_: str) -> Doc:
         """Put `q` on the client's delivery of `date_`: on the order he already has that day, else on a new confirmed one."""
         joined = next((o for o in _upcoming_orders(client["id"], order["id"]) if o["deliveryDate"] == date_), None)
         new_line = {"productId": product["id"], "qty": q, "unitPrice": line["unitPrice"], "note": f"Reliquat de {order['number']}"}
         if joined:
+            current = crud.orders.require(joined["id"])
+            was[joined["id"]] = (orders.snapshot(current), orders.pending_count(current))
             orders.add_line(ctx, joined["id"], new_line)
             target = crud.orders.require(joined["id"])
         else:
@@ -1019,7 +1048,7 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
                 "clientId": client["id"], "deliveryDate": date_, "lines": [new_line],
                 "note": f"Reliquat de {order['number']} (rupture {product['name']})", "source": "voice_agent" if ctx.actor == "voice_agent" else "phone",
             })  # fmt: skip
-            orders.confirm_order(ctx, target["id"])
+            orders.confirm_order(ctx, target["id"])  # asked by the voice agent: recorded « à valider », not confirmed
         pending.append((target["id"], f"{fr_qty(q, unit)} de {name} ajoutés : reliquat de {order['number']}, livraison déplacée de {fr_date(order['deliveryDate'])} à {fr_date(date_)}"))
         return target
 
@@ -1048,8 +1077,14 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
         if rest:  # he takes what we have now, and the rest on a later delivery
             new = later_delivery(rest["qty"], rest["date"])
             result.update({"backorderOrderId": new["id"], "backorderNumber": new["number"], "restQty": rest["qty"], "date": rest["date"]})
-            summary += f" ; le reste, {fr_qty(rest['qty'], unit)}, livré {fr_date(rest['date'])} (commande {new['number']})"
-            change += f" ; le reste ({fr_qty(rest['qty'], unit)}) reporté à {fr_date(rest['date'])} ({new['number']})"
+            gap = rest.get("notCovered") or 0  # part of the order nobody can deliver: said to the client, written on the order
+            if gap > 0:
+                result["notCovered"] = gap
+                summary += f" ; {fr_qty(rest['qty'], unit)} de plus livrés {fr_date(rest['date'])} (commande {new['number']}) ; {fr_qty(gap, unit)} non livrés"
+                change += f" ; {fr_qty(rest['qty'], unit)} de plus livrés {fr_date(rest['date'])} ({new['number']}) ; {fr_qty(gap, unit)} non livrés"
+            else:
+                summary += f" ; le reste, {fr_qty(rest['qty'], unit)}, livré {fr_date(rest['date'])} (commande {new['number']})"
+                change += f" ; le reste ({fr_qty(rest['qty'], unit)}) reporté à {fr_date(rest['date'])} ({new['number']})"
     elif code == "substitute":
         alt = crud.products.require(option["productId"])
         new_line = orders._build_line(client["id"], {"productId": alt["id"], "qty": qty, "unitPrice": option.get("unitPrice"),
@@ -1076,7 +1111,12 @@ def resolve(ctx: Ctx, id: str, input: Doc) -> Doc:
 
     for order_id, text in [(order["id"], change), *pending]:
         _log_change(order_id, text)
-    resolution = f"Réglé par téléphone : {summary}.{extra}"
+        if order_id in was:  # one sentence per order for this call, in place of the line-by-line ones of the writes above
+            orders.flag_pending(ctx, order_id, text, was[order_id][0], keep=was[order_id][1])
+    if waits:
+        result["toValidate"] = True
+        summary += " — enregistré, en attente de validation par l'équipe ; le client est prévenu dès que c'est validé"
+    resolution = f"{'Noté' if waits else 'Réglé'} par téléphone : {summary}.{extra}"
     resolved = _resolve_complaints(ctx, client["id"], order["id"], product["id"], resolution)
     if not resolved:
         ev = client_events.create_client_event(ctx, client["id"], {

@@ -70,7 +70,7 @@ export const KIND = {
 const PICKED = new Set(["prepared", "delivered", "invoiced"]);
 
 export function orderToDoc(o: OrderDetail): DocModel {
-  const editable = o.status === "draft" || o.status === "confirmed";
+  const editable = o.status === "draft" || o.status === "to_validate" || o.status === "confirmed";
   return {
     kind: "sale", id: o.id, number: o.number, status: o.status, partnerId: o.clientId, partnerName: o.client.name,
     date: o.deliveryDate, note: o.note, createdAt: o.createdAt, warnings: o.warnings,
@@ -81,12 +81,13 @@ export function orderToDoc(o: OrderDetail): DocModel {
 }
 
 export function purchaseToDoc(po: PurchaseOrderDetail): DocModel {
-  const open = po.status === "draft" || po.status === "sent";
+  const waiting = po.status === "draft" || po.status === "to_validate";
+  const open = waiting || po.status === "sent";
   return {
     kind: "purchase", id: po.id, number: po.number, status: po.status, partnerId: po.supplierId, partnerName: po.supplier.name,
     date: po.expectedDate, note: po.note, createdAt: po.createdAt, warnings: po.warnings ?? [],
     lines: po.lines.map((l) => ({ ...l })),
-    editable: po.status === "draft", headerEditable: open, receiving: po.status !== "draft" && po.status !== "cancelled",
+    editable: waiting, headerEditable: open, receiving: !waiting && po.status !== "cancelled",
   };
 }
 

@@ -12,6 +12,7 @@ import { SOURCE_OPTIONS, SourceLabel } from "./source";
 const STATUS_TABS = [
   { id: "", label: "Toutes" },
   { id: "draft", label: "Pré-commandes" },
+  { id: "to_validate", label: "À valider" }, // recorded by the voice agent, or validated orders it changed since
   { id: "confirmed", label: "Confirmées" },
   { id: "prepared", label: "Préparées" },
   { id: "delivered", label: "Livrées" },
@@ -26,8 +27,11 @@ export default function OrdersPage() {
   const { data, isLoading, isError, refetch } = useOrdersPage({ ...f.params, clientId: f.partner || undefined, source: source || undefined });
   const rows = useMemo<DocRow[] | undefined>(() => data?.items.map((o) => ({
     id: o.id, number: o.number, partnerName: o.clientName, date: o.deliveryDate, lineCount: o.lineCount, totalHt: o.totalHt, status: o.status,
-    partnerExtra: o.changes?.length || o.source === "voice_agent" ? (
-      <>{o.source === "voice_agent" ? <SourceLabel source={o.source} /> : null}{o.changes?.length ? <Badge tone="warning">Modifiée</Badge> : null}</>
+    partnerExtra: o.changes?.length || o.pendingValidation || o.source === "voice_agent" ? (
+      <>
+        {o.source === "voice_agent" ? <SourceLabel source={o.source} /> : null}
+        {o.pendingValidation ? <Badge tone="warning">Modification à valider</Badge> : o.changes?.length ? <Badge tone="warning">Modifiée</Badge> : null}
+      </>
     ) : undefined,
   })), [data]);
 

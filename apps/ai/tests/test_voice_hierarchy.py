@@ -74,6 +74,9 @@ def test_register_and_first_sentence_come_from_the_person():
     assert vous.opening("Gibiers de Sologne") == "Gibiers de Sologne, bonjour Paul."
     assert CALLS[5].opening("Gibiers de Sologne") == "Gibiers de Sologne, bonjour."
     assert "t'entends" in tu.not_heard(0) and "vous" in vous.not_heard(0)
+    # the example phrases too: written with « vous », the model repeated them word for word to someone it says « tu » to
+    assert "Il te faut autre chose ?" in tu.speaking() and "je vous mets" not in tu.speaking() and "vous refusez" not in tu.speaking()
+    assert "Il vous faut autre chose ?" in vous.speaking() and "{ex_" not in vous.speaking() + tu.speaking()
 
 
 def test_waiting_phrases_vary_within_a_call():

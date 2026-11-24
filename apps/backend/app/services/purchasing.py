@@ -3,6 +3,12 @@
     draft ──send──▶ sent ──receive──▶ partially_received ──receive──▶ received
     draft | sent | partially_received ──cancel──▶ cancelled (lots already received stay in stock)
 
+    draft ──submit──▶ to_validate ──send / validate (a person)──▶ sent        reject ──▶ cancelled
+
+The voice agent records, a person validates: its « send » only records the purchase order « à valider » (to_validate),
+and what it changes on an order already sent is applied but marked `pendingValidation` until a person validates or
+refuses it. A purchase order « à valider » counts as expected supply for planning (promises, shortages, forecast).
+
 Each receipt creates one Lot per line received (expiry = today + product.shelfLifeDays) + a "receipt"
 movement. Lines are editable in draft only; expectedDate/note in draft or sent. A draft may have no
 lines (sending needs ≥ 1).
@@ -13,16 +19,17 @@ from __future__ import annotations
 import uuid
 
 from app import crud
-from app.core.activity import Ctx, log_event, now, today
+from app.core.activity import Ctx, log_event, needs_person, now, today
 from app.core.db import Doc, per_data_version, transactional
 from app.core.listing import Key, ListQuery, apply_sort, count_by, respond, split_set, sum_of
 from app.core.errors import bad_request, conflict
-from app.core.utils import add_days, cmp, collate_key, de, fmt_eur, js_round, js_str, normalize, round2, round3, sort_by, total
-from app.services import clients
+from app.core.utils import add_days, cmp, collate_key, compact, de, fmt_eur, fr_day, fr_num, js_round, js_str, normalize, round2, round3, sort_by, total
+from app.services import clients, supplier_events
 from app.services.stock import add_lot
 
 STATUS_FR = {
     "draft": "brouillon",
+    "to_validate": "à valider",
     "sent": "envoyée",
     "partially_received": "partiellement reçue",
     "received": "reçue",
@@ -49,8 +56,8 @@ def _save(po: Doc) -> Doc:
 
 
 def po_warnings(po: Doc) -> list[Doc]:
-    """Non-blocking warnings for a purchase order still editable (draft/sent)."""
-    if po["status"] not in ("draft", "sent"):
+    """Non-blocking warnings for a purchase order still editable (draft/à valider/sent)."""
+    if po["status"] not in ("draft", "to_validate", "sent"):
         return []
     supplier = crud.suppliers.get(po["supplierId"])
     if not supplier:
@@ -116,10 +123,18 @@ def list_purchase_orders(lq: ListQuery, status: str | None = None, supplier_id: 
         and (not date or po.get("expectedDate") == date)
         and (not nq or nq in f"{normalize(po['number'])} {normalize(_supplier_name(po['supplierId']))}")
     ]  # fmt: skip
-    rows = [po for po in base if po["status"] in statuses] if statuses else base
+    # « à valider » = the purchase orders waiting for a person, and the sent ones the voice agent changed since
+    flagged = "to_validate" in statuses if statuses else False
+    rows = [po for po in base if po["status"] in statuses or (flagged and po.get("pendingValidation"))] if statuses else base
     rows = apply_sort(rows, lq, PO_SORTS)
+
+    def counts() -> dict[str, int]:
+        out = count_by(base, lambda po: po["status"])
+        changed = sum(1 for po in base if po.get("pendingValidation") and po["status"] != "to_validate")
+        return {**out, "to_validate": out.get("to_validate", 0) + changed} if changed else out
+
     return respond(rows, lq, po_summary, lambda: {
-        "counts": count_by(base, lambda po: po["status"]),
+        "counts": counts(),
         "sums": sum_of(rows, totalHt=lambda po: po["totalHt"]),
     })
 
@@ -189,13 +204,14 @@ def create_purchase_order(ctx: Ctx, input: Doc) -> Doc:
 @transactional
 def update_purchase_order(ctx: Ctx, id: str, patch: Doc) -> Doc:
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft", "sent"], "modifier")
+    _guard(po, ["draft", "to_validate", "sent"], "modifier")
     _save({**po, **patch})
     what = []
     if patch.get("expectedDate"):
         what.append(f"livraison attendue le {patch['expectedDate']}")
     if "note" in patch:
         what.append("note")
+    flag_pending(ctx, id, f"Commande modifiée ({', '.join(what) or 'aucun changement'})", snapshot(po))
     log_event(ctx, "purchase_order.updated", "purchase_order", id,
               f"Commande fournisseur {po['number']} modifiée ({', '.join(what) or 'aucun changement'})")  # fmt: skip
     return po_detail(id)
@@ -204,7 +220,7 @@ def update_purchase_order(ctx: Ctx, id: str, patch: Doc) -> Doc:
 @transactional
 def add_purchase_line(ctx: Ctx, id: str, input: Doc) -> Doc:
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft"], "ajouter une ligne à")
+    _guard(po, ["draft", "to_validate"], "ajouter une ligne à")
     line = _build_line(po["supplierId"], input)
     _save({**po, "lines": [*po["lines"], line]})
     p = crud.products.require(line["productId"])
@@ -216,7 +232,7 @@ def add_purchase_line(ctx: Ctx, id: str, input: Doc) -> Doc:
 @transactional
 def update_purchase_line(ctx: Ctx, id: str, line_id: str, patch: Doc) -> Doc:
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft"], "modifier une ligne de")
+    _guard(po, ["draft", "to_validate"], "modifier une ligne de")
     line = next((l for l in po["lines"] if l["id"] == line_id), None)
     if not line:
         raise bad_request("unknown_line", f"Ligne {line_id} introuvable sur {po['number']}")
@@ -243,7 +259,7 @@ def update_purchase_line(ctx: Ctx, id: str, line_id: str, patch: Doc) -> Doc:
 def delete_purchase_line(ctx: Ctx, id: str, line_id: str) -> Doc:
     """Removing the last line is allowed: a draft may be empty."""
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft"], "retirer une ligne de")
+    _guard(po, ["draft", "to_validate"], "retirer une ligne de")
     line = next((l for l in po["lines"] if l["id"] == line_id), None)
     if not line:
         raise bad_request("unknown_line", f"Ligne {line_id} introuvable sur {po['number']}")
@@ -259,21 +275,138 @@ def supplier_usual_basket(supplier_id: str) -> list[Doc]:
     crud.suppliers.require(supplier_id)
     since = add_days(today(), -60)
     pos = crud.purchase_orders.filter(
-        lambda po: po["supplierId"] == supplier_id and po["status"] not in ("draft", "cancelled") and po["createdAt"][:10] >= since
+        lambda po: po["supplierId"] == supplier_id and po["status"] not in ("draft", "to_validate", "cancelled") and po["createdAt"][:10] >= since
     )
     pos = sort_by(pos, lambda a, b: cmp(a["createdAt"], b["createdAt"]))
     return clients.usual_basket_of(pos, lambda po: po["createdAt"][:10])
 
 
 @transactional
-def send_purchase_order(ctx: Ctx, id: str) -> Doc:
+def submit_purchase_order(ctx: Ctx, id: str) -> Doc:
+    """draft → to_validate: what a supplier committed to on the phone, recorded and waiting for the buyer. It counts as
+    expected supply for planning; it cannot be received until a person has validated (sent) it."""
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft"], "envoyer")
+    _guard(po, ["draft"], "enregistrer")
     if not po["lines"]:
         raise conflict("empty_order", f"La commande fournisseur {po['number']} n'a aucune ligne")
-    crud.purchase_orders.put({**po, "status": "sent"})
+    crud.purchase_orders.put({**po, "status": "to_validate", "submittedAt": now(), "submittedBy": ctx.actor_name or ctx.actor})
     supplier = crud.suppliers.get(po["supplierId"])
-    log_event(ctx, "purchase_order.sent", "purchase_order", id, f"Commande {po['number']} envoyée à {supplier['name'] if supplier else '?'}")
+    log_event(ctx, "purchase_order.submitted", "purchase_order", id,
+              f"Commande {po['number']} chez {supplier['name'] if supplier else '?'} enregistrée ({fmt_eur(po['totalHt'])} HT) : à valider")  # fmt: skip
+    return po_detail(id)
+
+
+@transactional
+def send_purchase_order(ctx: Ctx, id: str) -> Doc:
+    """draft | to_validate → sent, by a person. The voice agent cannot send: asked by it, this only records the
+    purchase order « à valider » (submit_purchase_order)."""
+    po = crud.purchase_orders.require(id)
+    if needs_person(ctx):
+        return po_detail(id) if po["status"] == "to_validate" else submit_purchase_order(ctx, id)
+    _guard(po, ["draft", "to_validate"], "envoyer")
+    if not po["lines"]:
+        raise conflict("empty_order", f"La commande fournisseur {po['number']} n'a aucune ligne")
+    waited = po["status"] == "to_validate"
+    sent = crud.purchase_orders.put({**po, "status": "sent", **({"validatedAt": now(), "validatedBy": ctx.actor_name or ctx.actor} if waited else {})})
+    supplier = crud.suppliers.get(po["supplierId"])
+    log_event(ctx, "purchase_order.sent", "purchase_order", id,
+              f"Commande {po['number']} {'validée et ' if waited else ''}envoyée à {supplier['name'] if supplier else '?'}")  # fmt: skip
+    if waited:
+        _tell_supplier(ctx, sent, accepted=True)
+    return po_detail(id)
+
+
+# ───────── What the voice agent wrote, waiting for a person ─────────
+
+
+def snapshot(po: Doc) -> Doc:
+    """What a person had validated on a purchase order, kept so that a refused change can be undone."""
+    return {k: po[k] for k in ("status", "lines", "expectedDate", "expectedTime", "note") if k in po}
+
+
+def flag_pending(ctx: Ctx, id: str, text: str, before: Doc | None = None) -> None:
+    """The voice agent changed a purchase order already sent (quantity, date or hour confirmed on the phone; `before` =
+    snapshot() of it taken before the change): the change is applied, so planning sees it, and the order is marked
+    « modification à valider ». Nothing to do for a draft or an order « à valider »."""
+    if not needs_person(ctx) or not text:
+        return
+    po = crud.purchase_orders.get(id)
+    if not po:
+        return
+    pending = po.get("pendingValidation")
+    if not pending:
+        if ((before or {}).get("status") or po["status"]) not in ("sent", "partially_received"):
+            return
+        pending = compact({"since": now(), "by": ctx.actor_name or "Agent vocal", "changes": [], "before": before})
+    _save({**po, "pendingValidation": {**pending, "changes": [*pending["changes"], text[:1].upper() + text[1:]]}})
+
+
+def _tell_supplier(ctx: Ctx, po: Doc, accepted: bool, changes: list[str] | None = None) -> None:
+    """The agent told the supplier he would hear from us once the buyer had decided: leave that message to pass on in
+    the supplier's history (open until someone has told him). The ERP sends nothing by itself."""
+    if not crud.suppliers.get(po["supplierId"]):
+        return
+    verdict = "validée" if accepted else "refusée"
+    what = "modification" if changes else "commande"
+
+    def said(l: Doc) -> str:
+        p = crud.products.get(l["productId"]) or {"name": l["productId"], "unit": ""}
+        return f"{fr_num(l['qty'])} {p['unit']} de {p['name']} à {fmt_eur(l['unitPrice'])}"
+
+    detail = " ; ".join(changes) if changes else ", ".join(said(l) for l in po["lines"]) or "aucune ligne"
+    supplier_events.create_supplier_event(ctx, po["supplierId"], {
+        "type": "note",
+        "title": f"À prévenir : {what} {verdict} ({po['number']})",
+        "description": f"{what.capitalize()} attendue le {fr_day(po['expectedDate'])} {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
+                       "L'agent vocal a dit au fournisseur qu'il serait prévenu : le lui confirmer.",
+        "status": "open", "purchaseOrderId": po["id"],
+    })  # fmt: skip
+
+
+def _person_only(ctx: Ctx, what: str) -> None:
+    if needs_person(ctx):
+        raise conflict("human_validation_required", f"Seule une personne peut {what} : l'agent vocal enregistre, il ne valide pas.")
+
+
+@transactional
+def validate_purchase_order(ctx: Ctx, id: str) -> Doc:
+    """POST /api/purchase-orders/{id}/validate — a person accepts what the voice agent recorded: a purchase order
+    « à valider » is sent; a change made by the agent on an order already sent is kept. The supplier is to be told."""
+    _person_only(ctx, "valider une commande fournisseur")
+    po = crud.purchase_orders.require(id)
+    if po["status"] == "to_validate":
+        return send_purchase_order(ctx, id)
+    pending = po.get("pendingValidation")
+    if not pending:
+        raise conflict("nothing_to_validate", f"Rien à valider sur la commande fournisseur {po['number']}")
+    kept = _save({**{k: v for k, v in po.items() if k != "pendingValidation"}, "validatedAt": now(), "validatedBy": ctx.actor_name or ctx.actor})
+    log_event(ctx, "purchase_order.validated", "purchase_order", id, f"Modification de {po['number']} validée : {' ; '.join(pending['changes'])}")
+    _tell_supplier(ctx, kept, accepted=True, changes=pending["changes"])
+    return po_detail(id)
+
+
+@transactional
+def reject_purchase_order(ctx: Ctx, id: str, reason: str | None = None) -> Doc:
+    """POST /api/purchase-orders/{id}/reject — a person refuses what the voice agent recorded: a purchase order
+    « à valider » is cancelled; a change made by the agent is undone. The supplier is to be told."""
+    _person_only(ctx, "refuser une commande fournisseur")
+    po = crud.purchase_orders.require(id)
+    pending = po.get("pendingValidation")
+    why = f" ({reason})" if reason else ""
+    if po["status"] == "to_validate":
+        refused = crud.purchase_orders.put({**po, "status": "cancelled", "rejectedAt": now(), "rejectedBy": ctx.actor_name or ctx.actor})
+        log_event(ctx, "purchase_order.rejected", "purchase_order", id, f"Commande fournisseur {po['number']} refusée{why} : annulée")
+        _tell_supplier(ctx, refused, accepted=False)
+        return po_detail(id)
+    if not pending:
+        raise conflict("nothing_to_validate", f"Rien à valider sur la commande fournisseur {po['number']}")
+    before = pending.get("before")
+    if not before:
+        raise conflict("cannot_undo", f"La modification de {po['number']} ne peut pas être défaite automatiquement : corrigez la commande, puis validez")
+    rest = {k: v for k, v in po.items() if k not in ("pendingValidation", "note", "expectedTime")}
+    restored = _save({**rest, **before})
+    log_event(ctx, "purchase_order.rejected", "purchase_order", id, f"Modification de {po['number']} refusée{why} : la commande revient à ce qu'elle était")
+    _tell_supplier(ctx, restored, accepted=False, changes=pending["changes"])
     return po_detail(id)
 
 
@@ -316,7 +449,7 @@ def receive_purchase_order(ctx: Ctx, id: str, received: list[Doc] | None = None)
 @transactional
 def cancel_purchase_order(ctx: Ctx, id: str) -> Doc:
     po = crud.purchase_orders.require(id)
-    _guard(po, ["draft", "sent", "partially_received"], "annuler")
+    _guard(po, ["draft", "to_validate", "sent", "partially_received"], "annuler")
     crud.purchase_orders.put({**po, "status": "cancelled"})
     log_event(ctx, "purchase_order.cancelled", "purchase_order", id, f"Commande fournisseur {po['number']} annulée")
     return po_detail(id)

@@ -27,16 +27,21 @@ from app.tools import TOOLS, Tool
 
 SPEAKING = """# Comment tu parles (tout ce que tu écris est dit à voix haute, au téléphone)
 - Tu parles comme une personne de la maison au téléphone, entre professionnels qui se connaissent : simple, direct, chaleureux sans en faire trop. Deux phrases courtes au plus par tour, une seule question à la fois.
-- Du français parlé, pas du français écrit. On dit « ça marche », « c'est noté », « je vous mets ça », « entendu », « pas de souci », « j'en ai plus » ; on ne dit jamais « je vous informe que », « veuillez », « afin de », « concernant », « je procède à », « n'hésitez pas ».
+- Du français parlé, pas du français écrit : « on » plutôt que « nous », « ça » plutôt que « cela », et le « ne » tombe (« j'en ai plus », « je peux pas », « c'est pas possible »). On dit « ça marche », « {ex_mets} », « entendu », « pas de souci » ; on ne dit jamais « je vous informe que », « veuillez », « afin de », « concernant », « je procède à », « n'hésitez pas ».
 - Va droit au but. Pas de « je comprends », pas de « merci pour votre appel », pas de reformulation de ce que l'autre vient de dire, pas d'excuses à rallonge. Une mauvaise nouvelle se dit tout de suite, avec ce que tu peux faire.
-- Ne commence pas tous tes tours pareil et ne les finis pas tous par la même question : varie (« Et avec ça ? », « Il vous faut autre chose ? », ou rien du tout quand la suite est évidente). Un petit mot de liaison de temps en temps (« Alors, », « Bon, », « Ah, ») suffit ; jamais de « euh », jamais d'hésitation jouée.
+- Ne commence pas tous tes tours pareil et ne les finis pas tous par la même question : varie (« Et avec ça ? », « {ex_autre} », ou rien du tout quand la suite est évidente). Un petit mot de liaison de temps en temps (« Alors, », « Bon, », « Ah, ») suffit ; jamais de « euh », jamais d'hésitation jouée.
 - Son prénom : une fois au début ou à la fin, pas à chaque phrase. S'il est pressé, sois plus court encore ; s'il plaisante, réponds d'un mot et reviens au sujet.
 - {register}
-- Tu parles À la personne. Ce que tu sais d'elle, tu le sais comme quelqu'un qui la connaît (« je sais que vous ne prenez pas de produit de remplacement ») ; tu ne dis jamais « la fiche », « les règles », « les options », « le système », « l'outil », « ce client », et jamais comme un reproche (« vous refusez »).
+- Tu parles À la personne. Ce que tu sais d'elle, tu le sais comme quelqu'un qui la connaît (« {ex_sais} ») ; tu ne dis jamais « la fiche », « les règles », « les options », « le système », « l'outil », « ce client », et jamais comme un reproche (« {ex_refus} »).
 - Pas de liste, pas de markdown, pas de parenthèses, pas d'identifiant technique, pas de numéro de commande complet.
 - Écris les quantités, prix, dates et heures simplement en chiffres (« 19,5 kg », « 34 € le kilo », « jeudi 26 novembre », « 7 h ») : ils sont mis en toutes lettres automatiquement avant d'être dits.
 - {opening_note}
-- N'écris RIEN avant d'appeler un outil : une courte phrase d'attente ({filler_examples}) est dite automatiquement. Après l'outil, enchaîne directement sur le résultat (« Donc, 19,5 kg demain… », « Voilà, c'est fait : … »), sans redire la phrase d'attente et sans « c'est noté » juste après un « je note »."""
+- N'écris RIEN avant d'appeler un outil : une courte phrase d'attente ({filler_examples}) est dite automatiquement. Après l'outil, enchaîne directement sur le résultat (« Donc, 19,5 kg demain… », « Voilà, c'est fait. »), sans redire la phrase d'attente.{tags}"""
+
+# Only when the voice model acts audio tags (an expressive ElevenLabs model): otherwise the line is not in the prompt,
+# and a tag written anyway is removed before the text is spoken or shown.
+TAGS = """
+- Ta voix sait rire et soupirer. Tu peux écrire [chuckles] juste avant ta phrase quand ton interlocuteur plaisante, ou [sighs] avant une vraie mauvaise nouvelle. Rarement : dans la plupart des appels, aucun. Jamais autre chose entre crochets."""
 
 CONDUCT = """# Comment tu te conduis, quel que soit l'appel
 - Tu parles au nom de {company}. Tu ne t'inventes ni prénom, ni métier, ni bureau. Si on te demande à qui on parle, si tu es un robot ou une vraie personne : réponds en une phrase, sans gêne, que tu es l'assistant vocal de {company}, puis continue là où vous en étiez.
@@ -53,6 +58,15 @@ TU = (
     "Jamais « vous », « votre », « vos »."
 )
 VOUS = "Vouvoie ton interlocuteur."
+
+# The example phrases of SPEAKING, in the register of the call. Written with « vous » for someone we say « tu » to, the
+# model copied them word for word (« Il vous faut autre chose ? » to Éric, replay of the order desk, scenario 7).
+EXAMPLES = {
+    "vous": {"ex_mets": "je vous mets ça", "ex_autre": "Il vous faut autre chose ?",
+             "ex_sais": "je sais que vous ne prenez pas de produit de remplacement", "ex_refus": "vous refusez"},
+    "tu": {"ex_mets": "je te mets ça", "ex_autre": "Il te faut autre chose ?",
+           "ex_sais": "je sais que tu ne prends pas de produit de remplacement", "ex_refus": "tu refuses"},
+}  # fmt: skip
 
 # Waiting phrases, said by code the moment the model starts a tool call. Neutral between « tu » and « vous ».
 # Several per tool: the same formula three times in one call is what gives a machine away.
@@ -72,6 +86,38 @@ FILLERS: dict[str, tuple[str, ...]] = {
     "identify_caller": ("Un instant.", "Je regarde."),
     "take_message": ("D'accord.", "Très bien.", "Entendu."),
 }
+
+# The live coach (services/coach.py) reads the person's fiche during the call. Its advice reaches the model as a part of
+# its brief (coach_brief), in the kinds of call that let it in (VoiceCall.coach_kinds); coach_note is the older way, a note
+# after each sentence of the caller, kept behind COACH_LIVE=1.
+COACH_KINDS = {"attention": "ATTENTION", "relation": "RELATION", "vente": "VENTE", "negociation": "NÉGOCIATION"}
+
+
+def coach_brief(tips: list[dict]) -> str:
+    """The coach's advice as a part of the agent's brief: things a colleague who knows the person tells you, to use like the
+    rest of what you know about her. Written as knowledge, not as orders to weigh: a note to arbitrate at each sentence made
+    the model think for seconds before answering."""
+    if not tips:
+        return ""
+    lines = [f"- {t['text'].rstrip('.')}" + (f" ({t['why'].rstrip('.')})" if t.get("why") else "") + "." for t in tips]
+    return ("# Ce que te glisse un collègue qui connaît bien cette personne\n" + "\n".join(lines) + "\nSers-t'en comme du reste de ce que tu sais d'elle : "
+            "avec tes mots, quand ça tombe bien, une fois, sans dire d'où ça vient. Ta mission et tes règles passent avant.")  # fmt: skip
+
+
+def coach_note(tips: list[dict]) -> str:
+    """The coach's advice as the model reads it: what must not be done first, each piece with its reason from the fiche."""
+    ordered = sorted(tips, key=lambda t: t.get("kind") != "attention")
+    parts = [f"{COACH_KINDS.get(t.get('kind'), 'CONSEIL')} : {t['text'].rstrip('.')}" + (f" ({t['why'].rstrip('.')})" if t.get("why") else "") for t in ordered]
+    return f"(Ton conseiller, que ton interlocuteur n'entend pas — {' ; '.join(parts)}.)"
+
+
+# What a person says while thinking. The call model thinks before some turns (a first answer with several solutions to
+# weigh, a note from the coach): measured, half of those turns start after 3 to 4 seconds instead of half a second. When the
+# model has written nothing HESITATE_AFTER seconds after it was asked, the session says one of these (their audio is ready),
+# then the answer follows. The model never writes « euh » itself (see SPEAKING), so the two cannot double up.
+HESITATIONS = ("Euh…", "Hmm…")
+HESITATE_AFTER = 1.2  # seconds; a turn answered without thinking starts well before (first words after about 0,5 s)
+MAX_HESITATIONS = 2  # per call, and never two turns in a row: said at every turn it would be a tic, not a person thinking
 
 # Said instead of an error when nothing intelligible was heard (never « Rien entendu — réessayez. » on a phone).
 NOT_HEARD = ("Allô ? Je vous entends mal.", "Pardon, ça a coupé. Vous pouvez répéter ?", "Allô ? Vous êtes toujours là ?")
@@ -107,6 +153,11 @@ class VoiceCall:
         return {}
 
     @property
+    def expressive(self) -> bool:
+        """Does the voice of this session act audio tags? Set by the voice session on the call's state (« ttsTags »)."""
+        return bool(self.state.get("ttsTags") or self.brief.get("ttsTags"))
+
+    @property
     def register(self) -> str:
         return "tu" if self.party().get("register") == "tu" else "vous"
 
@@ -127,21 +178,40 @@ class VoiceCall:
         """Everything this call may say or offer, prepared by the ERP."""
         return ""
 
+    coach_purpose = ""  # one line for the live coach: what this kind of call is for, what the agent must and may do in it
+    # Which advice of the live coach goes into the agent's brief in this kind of call (relation, vente, negociation,
+    # attention). None by default: the coach is then for the people watching the call (the page), not for the agent.
+    coach_kinds: tuple[str, ...] = ()
+
+    def coach_tips(self) -> list[dict]:
+        """The coach's advice this call lets into the agent's brief (« coachTips » is set by the voice session)."""
+        tips = self.state.get("coachTips") or self.brief.get("coachTips") or []
+        return [t for t in tips if t.get("kind") in self.coach_kinds]
+
+    def coach_context(self) -> str:
+        """What the live coach (services/coach.py) is told about THIS call, so its advice never fights the mission: what
+        the call is for and what the ERP prepared for it (the solutions to offer, the price that can be accepted).
+        The catalogue is left out."""
+        return "\n".join(p for p in (self.coach_purpose, self.brief_text()) if p)
+
     def closing_note(self) -> str:
         return ""
 
     def speaking(self) -> str:
         examples = ", ".join(f"« {f} »" for f in self._filler_examples())
-        return SPEAKING.format(register=TU if self.register == "tu" else VOUS, opening_note=self.opening_note, filler_examples=examples)
+        return SPEAKING.format(register=TU if self.register == "tu" else VOUS, opening_note=self.opening_note, filler_examples=examples,
+                               tags=TAGS if self.expressive else "", **EXAMPLES[self.register])  # fmt: skip
 
     def system_prompt(self, company: str, today_fr: str, **resources) -> str:
-        """role → the shared voice → the shared conduct → this call's mission → this call's brief."""
+        """role → the shared voice → the shared conduct → this call's mission → this call's brief → what the live coach
+        said so far (« coachTips », set by the voice session on the call's state)."""
         parts = [
             self.role(company, today_fr),
             self.speaking(),
             CONDUCT.format(company=company),
             self.mission,
             self.brief_text(**resources),
+            coach_brief(self.coach_tips()),
             self.closing_note(),
         ]
         return "\n\n".join(p for p in parts if p)
@@ -171,9 +241,14 @@ class VoiceCall:
         recent = (said_before or [])[-2:]
         return next((v for v in variants if v not in recent), variants[0])
 
+    def hesitation(self, said_before: list[str] | None = None) -> str:
+        """What is said when the model takes its time: not the one used last."""
+        recent = (said_before or [])[-1:]
+        return next((h for h in HESITATIONS if h not in recent), HESITATIONS[0])
+
     def all_fillers(self) -> list[str]:
         """Every phrase this call may say without the model (pre-synthesised once per voice)."""
-        out: list[str] = []
+        out: list[str] = list(HESITATIONS)
         for name in (*self.tool_names, ""):
             out += [v for v in FILLERS.get(name, ()) if v not in out]
         return out + [p for p in self.not_heard_variants() if p not in out]

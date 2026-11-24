@@ -37,13 +37,15 @@ async def resolve_call(
     """
     Enregistre le choix du client pour l'appel en cours : écrit la commande (reliquat, quantité partielle, substitut ou retrait),
     résout la réclamation ouverte et clôt l'appel. À appeler une seule fois, dès que le client a clairement choisi une option de la fiche.
-    Renvoie « summary » : ce qui a été noté, à reprendre pour confirmer au client.
+    Ce que tu enregistres attend la validation d'une personne de l'équipe (« waitsForValidation ») : le client est prévenu à ce moment-là.
+    Renvoie « summary » : ce qui a été noté, à reprendre pour le dire au client.
     """
     body = {"optionCode": option_code, "qty": qty, "productId": product_id, "restLater": rest_later or None, "note": note}
     r = await ctx.erp.post(f"/api/calls/{_call_id(ctx)}/resolve", without_none(body))
     out = r["call"].get("outcome") or {}
     return without_none({
         "done": True,
+        "waitsForValidation": True if out.get("toValidate") else None,
         "summary": out.get("summary"),
         "backorderNumber": (out.get("backorderNumber") or "")[-3:] or None,
         "date": out.get("date"),
@@ -65,7 +67,8 @@ async def record_supplier_answer(
     """
     Enregistre la réponse du fournisseur pour l'appel en cours : met à jour ou crée les commandes d'achat, note l'appel dans son
     historique et recalcule ce que chaque client peut recevoir. À appeler une seule fois, quand il a confirmé les chiffres que tu as répétés.
-    Renvoie « summary » à reprendre pour le récapitulatif ; « needsValidation » = le prix dépasse le maximum, l'acheteur doit valider.
+    Ce que tu enregistres attend la validation de l'acheteur (« waitsForValidation ») : le fournisseur est prévenu à ce moment-là.
+    Renvoie « summary » à reprendre pour le récapitulatif ; « needsValidation » = le prix dépasse le maximum, l'acheteur doit d'abord l'accepter.
     """
     body = {"confirmedQty": confirmed_qty, "date": date, "time": time, "extraQty": extra_qty, "extraDate": extra_date, "price": price, "note": note}
     r = await ctx.erp.post(f"/api/calls/{_call_id(ctx)}/supplier-answer", without_none(body))
@@ -73,8 +76,9 @@ async def record_supplier_answer(
     shortage = r.get("shortage") or {}
     return without_none({
         "done": True,
+        "waitsForValidation": True if out.get("toValidate") else None,
         "summary": out.get("summary"),
-        "needsValidation": bool(out.get("needsValidation")),  # False = price accepted, purchase order sent
+        "needsValidation": bool(out.get("needsValidation")),  # False = price within the maximum, purchase order recorded
         "stillMissing": gap if (gap := shortage.get("gap") or 0) >= 1 else None,  # under a kilo: not worth a sentence
     })  # fmt: skip
 
@@ -162,8 +166,9 @@ async def add_to_order(
         return {"added": False, "reason": "Pas assez de stock disponible.", **info}
     o = await ctx.erp.post(f"/api/orders/{enc(order['id'])}/lines", without_none({"productId": p["id"], "qty": qty, "note": note}))
     line = next((l for l in reversed(o["lines"]) if l["productId"] == p["id"]), {})
+    waits = o.get("status") == "to_validate" or bool(o.get("pendingValidation"))  # the voice agent records, a person validates
     return without_none({
-        "added": True, "name": p["name"], "qty": qty, "unit": p["unit"], "unitPrice": line.get("unitPrice"),
+        "added": True, "waitsForValidation": waits or None, "name": p["name"], "qty": qty, "unit": p["unit"], "unitPrice": line.get("unitPrice"),
         "orderTotalHt": o.get("totalHt"), "warnings": o.get("warnings") or None,
     })  # fmt: skip
 

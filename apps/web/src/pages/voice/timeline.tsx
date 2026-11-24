@@ -12,7 +12,7 @@ const clock = (at?: number) => (at ? new Date(at).toLocaleTimeString("fr-FR", { 
 
 const GRID = "grid grid-cols-[64px_minmax(0,1fr)_minmax(0,1fr)] gap-x-4";
 
-export function Timeline({ turns, activity, level }: { turns: VoiceTurn[]; activity: Activity; level: number }) {
+export function Timeline({ turns, activity, level, callerLabel, over }: { turns: VoiceTurn[]; activity: Activity; level: number; callerLabel?: string; over?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
@@ -31,10 +31,12 @@ export function Timeline({ turns, activity, level }: { turns: VoiceTurn[]; activ
     >
       <div className={cn(GRID, "sticky top-0 z-10 border-b border-border bg-background px-5 py-2")}>
         <span />
-        <span className={cn(SECTION_LABEL, "flex items-center gap-1.5")}><Phone size={12} strokeWidth={1.75} />Appelant</span>
+        <span className={cn(SECTION_LABEL, "flex items-center gap-1.5")}><Phone size={12} strokeWidth={1.75} /><span className="truncate">{callerLabel ?? "Appelant"}</span></span>
         <span className={cn(SECTION_LABEL, "flex items-center gap-1.5 text-violet")}><AudioLines size={12} strokeWidth={1.75} />Agent</span>
       </div>
-      {turns.length === 0 ? (
+      {turns.length === 0 && over ? (
+        <EmptyState icon={Phone} title="Appel terminé" description="Le résultat est dans la fiche d'appel, à droite, et dans la commande du client." />
+      ) : turns.length === 0 ? (
         <EmptyState
           icon={AudioLines}
           title="Jouez le client au téléphone"

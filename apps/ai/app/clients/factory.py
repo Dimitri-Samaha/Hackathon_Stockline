@@ -27,7 +27,9 @@ DEFAULT_MODELS = {"openai": "gpt-4.1-mini", "anthropic": "claude-sonnet-5-5", "g
 DEFAULT_STT_MODELS = {"openai": "gpt-4o-mini-transcribe", "deepgram": "nova-3", "soniox": "stt-rt-v6", "gradium": "default"}
 DEFAULT_TTS = {  # provider → (model, voice)
     "openai": ("gpt-4o-mini-tts", "alloy"),
-    "elevenlabs": ("eleven_flash_v2_5", "OOiDJrD1goukqfTpiySr"),  # the house's French voice; falls back to a premade one (clients/elevenlabs.py)
+    # the expressive real-time model (same first-byte latency as flash here, a livelier and more spoken rhythm) and the
+    # house's French voice; a refused model falls back to eleven_flash_v2_5, a refused voice to a premade one (clients/elevenlabs.py)
+    "elevenlabs": ("eleven_v4_turbo", "OOiDJrD1goukqfTpiySr"),
     "gradium": ("default", "F7Iib4MAyHIRed0x"),  # Armand, flagship fr-FR voice
 }
 
@@ -108,20 +110,24 @@ def get_llm_client() -> LLMClient:
 
 @cache
 def get_call_llm_client() -> LLMClient:
-    """The model used during outbound calls: CALL_LLM_MODEL if set, else the main one."""
-    if not settings.llm.call_model or settings.llm.call_model == settings.llm.model:
+    """The model used during calls (the agent's turns, the live coach): CALL_LLM_MODEL if set, else the main one,
+    answering without thinking first when CALL_LLM_THINKING says so (the default with Anthropic): a call is real time."""
+    model = settings.llm.call_model or settings.llm.model
+    if model == settings.llm.model and not settings.llm.call_thinking:
         return get_llm_client()
-    return make_llm_client(replace(settings.llm, model=settings.llm.call_model))
+    client = make_llm_client(replace(settings.llm, model=model))
+    if settings.llm.call_thinking and hasattr(client, "thinking"):
+        client.thinking = settings.llm.call_thinking
+    return client
 
 
 @cache
 def get_fiche_llm_client() -> LLMClient:
     """The model that reads a finished call to update the fiche relation: FICHE_LLM_MODEL if set, else the call model."""
-    if not settings.fiche_model:
-        return get_call_llm_client()
-    if settings.fiche_model == settings.llm.model:
+    model = settings.fiche_model or settings.llm.call_model or settings.llm.model
+    if model == settings.llm.model:
         return get_llm_client()
-    return make_llm_client(replace(settings.llm, model=settings.fiche_model))
+    return make_llm_client(replace(settings.llm, model=model))  # its own client: off the voice path, it may think before writing
 
 
 @cache

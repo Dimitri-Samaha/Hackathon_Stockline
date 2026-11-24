@@ -20,6 +20,11 @@ from .voice import VoiceCall
 
 class OutboundCall(VoiceCall):
     direction = "outbound"
+    # An outbound call of Le Régulateur is scripted by the ERP (what to offer, what to accept), and its brief already holds
+    # what the fiche says of the person. Measured on the ten scenarios, with the coach's advice in the agent's brief: three
+    # scenarios failed (the agent asked a supplier for volumes and prices the mission does not ask for, and never recorded
+    # the answer) and the model thought before most answers (median first word 2 s instead of 0,6 s). So: none.
+    coach_kinds = ()
     first_line = "(Appel sortant : ton interlocuteur vient de décrocher. « Allô ? »)"
     opening_note = "Tu as déjà dit ta phrase d'ouverture (elle est dans la conversation) : ne te présente pas une deuxième fois."
     purpose = "pour régler une rupture de stock"
@@ -55,6 +60,9 @@ class OutboundCall(VoiceCall):
 
 class ShortageClientCall(OutboundCall):
     kind = "shortage_client"
+    coach_purpose = ("Appel sortant pour une rupture sur sa commande. L'agent DOIT lui proposer les solutions préparées par l'ERP ci-dessous (livraison plus "
+                   "tard, produit de remplacement quand il y en a un, retrait de la ligne) et enregistrer son choix : ces solutions, leurs quantités, "
+                   "leurs dates et leurs prix sont confirmés par l'ERP.")  # fmt: skip
     mission = call_prompt.CLIENT_RULES
     tool_names = ("resolve_call", "call_outcome", "check_product", "add_to_order")
 
@@ -68,6 +76,8 @@ class ShortageClientCall(OutboundCall):
 
 class SupplierCall(OutboundCall):
     kind = "shortage_supplier"
+    coach_purpose = ("Appel sortant à un fournisseur pour une rupture. L'agent doit obtenir une quantité, une date et une heure fermes, et il peut "
+                   "accepter lui-même un prix jusqu'au maximum indiqué ci-dessous.")  # fmt: skip
     mission = call_prompt.SUPPLIER_RULES
     tool_names = ("record_supplier_answer", "call_outcome")
 
@@ -77,6 +87,8 @@ class SupplierCall(OutboundCall):
 
 class ForecastSupplierCall(SupplierCall):
     kind = "forecast_supplier"
+    coach_purpose = ("Appel sortant à un fournisseur pour commander en avance, avant qu'une rupture arrive. L'agent doit obtenir une quantité, une date "
+                   "et un prix fermes, et il peut accepter lui-même un prix jusqu'au maximum indiqué ci-dessous.")  # fmt: skip
     purpose = "pour commander en avance, avant qu’une rupture arrive"
 
 
@@ -85,6 +97,9 @@ class ForecastSupplierCall(SupplierCall):
 
 class InboundCall(VoiceCall):
     direction = "inbound"
+    # Someone phones: nothing was prepared for this call but his fiche. The coach's advice is what makes it personal
+    # (a reservation he makes every year, an open issue to mention, what annoys him), and the ERP checks whatever is written.
+    coach_kinds = ("relation", "vente", "negociation", "attention")
     first_line = "(Appel entrant : le téléphone sonne, tu décroches.)"
 
     def party(self) -> dict:
@@ -103,6 +118,9 @@ class InboundCall(VoiceCall):
 
 class OrderDeskCall(InboundCall):
     kind = "order_desk"
+    coach_purpose = ("Appel entrant : un client commande, modifie sa commande ou pose une question. L'agent écrit la commande dans l'ERP, qui vérifie "
+                   "le stock et les dates : ce que l'ERP accepte, il peut l'annoncer et l'enregistrer. Il ne valide rien lui-même : la commande attend "
+                   "la validation d'une personne de l'équipe, et le client est prévenu à ce moment-là.")  # fmt: skip
     mission = f"{intake_prompt.ORDER_RULES}\n\n{intake_prompt.HOUSE_RULES}"
     tool_names = ("identify_caller", "order_add", "order_change", "order_confirm", "stock_price", "hand_over")
 
@@ -136,6 +154,7 @@ class SupplierLineCall(InboundCall):
     it commits to nothing. If we were trying to reach him about a shortage, the session resumes that call instead."""
 
     kind = "supplier_line"
+    coach_purpose = "Appel entrant d'un fournisseur : l'agent prend son message pour l'acheteur et ne s'engage sur rien."
     mission = intake_prompt.SUPPLIER_LINE_RULES
     tool_names = ("take_message",)
 

@@ -12,7 +12,7 @@ Conventions
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import Field
 
@@ -166,9 +166,10 @@ class StockLevel(Schema):
 
 # ───────────────────────── Sales ─────────────────────────
 
-# draft = pré-commande (captured, not committed) · confirmed = stock reserved · prepared = picked & weighed
+# draft = pré-commande (captured, not committed) · to_validate = recorded by the voice agent, waiting for a person
+# (stock reserved like a confirmed one, not on a route) · confirmed = stock reserved · prepared = picked & weighed
 # delivered = left the warehouse, stock consumed (FEFO) · invoiced · cancelled
-OrderStatus = Literal["draft", "confirmed", "prepared", "delivered", "invoiced", "cancelled"]
+OrderStatus = Literal["draft", "to_validate", "confirmed", "prepared", "delivered", "invoiced", "cancelled"]
 OrderSource = Literal["phone", "voice_agent", "email", "whatsapp", "manual", "web"]
 
 
@@ -195,8 +196,14 @@ class OrderBase(Schema):
     total_ht: float  # computed on write
     note: str | None = None
     changes: list[dict[str, str]] | None = None  # what a shortage call changed on this order: [{at, text}], oldest first
+    # what the voice agent changed on an order a person had already validated, until a person validates or refuses it:
+    # {since, by, changes: [text], before: {status, lines, deliveryDate, …}}
+    pending_validation: dict[str, Any] | None = None
     created_at: IsoDateTime
     created_by: str  # "sophie" | "voice_agent" | ...
+    submitted_at: IsoDateTime | None = None  # recorded « à valider » by the voice agent
+    validated_at: IsoDateTime | None = None  # … and validated by a person
+    validated_by: str | None = None
     confirmed_at: IsoDateTime | None = None
     delivered_at: IsoDateTime | None = None
     invoice_id: Id | None = None
@@ -208,7 +215,8 @@ class Order(OrderBase):
 
 # ───────────────────────── Purchasing ─────────────────────────
 
-PurchaseOrderStatus = Literal["draft", "sent", "partially_received", "received", "cancelled"]
+# to_validate = what a supplier committed to on the phone, recorded by the voice agent, waiting for the buyer
+PurchaseOrderStatus = Literal["draft", "to_validate", "sent", "partially_received", "received", "cancelled"]
 
 
 class PurchaseOrderLine(Schema):
@@ -229,6 +237,10 @@ class PurchaseOrderBase(Schema):
     total_ht: float
     created_at: IsoDateTime
     note: str | None = None
+    pending_validation: dict[str, Any] | None = None  # same shape as on a sales order
+    submitted_at: IsoDateTime | None = None
+    validated_at: IsoDateTime | None = None
+    validated_by: str | None = None
 
 
 class PurchaseOrder(PurchaseOrderBase):

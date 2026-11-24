@@ -8,6 +8,7 @@ The three interfaces every provider implements. The rest of the service only kno
 Interrupting (barge-in, client disconnected) is plain asyncio cancellation: no abort signal to pass around.
 """
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -111,8 +112,39 @@ class TTSResult:
     chunks: AsyncIterator[bytes]  # bytes as they arrive (first byte early = low latency)
 
 
+# An audio tag: a short direction in square brackets (« [chuckles] », « [sighs] ») that an expressive voice model performs
+# instead of reading. Any other model would say it aloud: strip_tags() before the text reaches it, or a screen.
+AUDIO_TAG = re.compile(r"\[[^\]\n]{1,40}\]\s*")
+
+
+def strip_tags(text: str) -> str:
+    return AUDIO_TAG.sub("", text).strip()
+
+
+class TagFilter:
+    """strip_tags() for a text that arrives in pieces (a tag can be cut between two deltas)."""
+
+    def __init__(self) -> None:
+        self.held = ""
+
+    def feed(self, delta: str) -> str:
+        text, self.held = AUDIO_TAG.sub("", self.held + delta), ""
+        i = text.rfind("[")
+        if i != -1 and "]" not in text[i:] and len(text) - i <= 40:  # maybe the beginning of a tag: wait for the rest
+            text, self.held = text[:i], text[i:]
+        return text
+
+    def flush(self) -> str:
+        text, self.held = self.held, ""
+        return text
+
+
 class TTSClient(ABC):
     name: str
+
+    def performs_tags(self, voice: str | None = None) -> bool:
+        """Does this voice act audio tags (« [chuckles] »)? When it does not, they are removed before synthesis."""
+        return False
 
     @abstractmethod
     async def synthesize(self, text: str, voice: str | None = None) -> TTSResult:

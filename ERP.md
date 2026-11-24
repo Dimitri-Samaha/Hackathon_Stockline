@@ -179,6 +179,11 @@ Panneau de chat à droite. Voir §6.
 ### Voix — `/voice`
 Deux modes (en-tête, `?mode=command`) : Appel et Commande. Voir §6.
 
+### Fiches d'appel — `/call-sheets`
+
+Une fiche récapitulative par appel enregistré, de la plus récente à la plus ancienne. Faite par l'ERP, sans modèle : les mêmes
+lignes dans le même ordre pour le même type d'appel, des notes en bas, une importance calculée. Voir §8, `/call-sheets`.
+
 ### Contexte — `/context`
 - **Montre** : toutes les fiches de contexte. Onglets : Toutes, Entreprise, Clients, Fournisseurs, Produits, Rayons.
 - **Filtres** : recherche, genre (`kind`), source, entité.

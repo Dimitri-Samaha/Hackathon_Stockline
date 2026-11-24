@@ -27,6 +27,7 @@ import GroupsPage from "@/pages/groups";
 import ContextPage from "@/pages/context";
 import ForecastPage from "@/pages/forecast";
 import ShortagesPage from "@/pages/shortages";
+import CallSheetsPage from "@/pages/call-sheets";
 
 export const router = createBrowserRouter([
   {
@@ -54,6 +55,7 @@ export const router = createBrowserRouter([
       { path: "routes", element: <RoutesPage /> },
       { path: "activity", element: <ActivityPage /> },
       { path: "voice", element: <VoicePage /> },
+      { path: "call-sheets", element: <CallSheetsPage /> },
       { path: "history", element: <HistoryPage /> },
       { path: "prices", element: <PricesPage /> },
       { path: "groups", element: <GroupsPage /> },

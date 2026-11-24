@@ -32,7 +32,7 @@ TITLES = {
     "other": "Appel",
 }
 NO_DECISION = {
-    "todo": "Pas encore appelé", "in_progress": "Appel interrompu, pas de décision", "no_answer": "Pas de réponse",
+    "todo": "Appelé, pas de décision", "in_progress": "Appel interrompu, pas de décision", "no_answer": "Pas de réponse",
     "callback": "À rappeler", "escalated": "Transmis à l'équipe", "cancelled": "Appel devenu inutile",
 }  # fmt: skip
 EMPTY = "—"

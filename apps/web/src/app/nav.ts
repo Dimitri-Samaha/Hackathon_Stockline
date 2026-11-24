@@ -9,6 +9,7 @@ import { Scale } from "lucide-react";
 import { BookOpen } from "lucide-react";
 import { TrendingUp } from "lucide-react";
 import { Siren } from "lucide-react";
+import { ClipboardList } from "lucide-react";
 
 export interface NavItem { to: string; label: string; icon: LucideIcon; keywords?: string }
 export interface NavGroup { label?: string; items: NavItem[] }
@@ -49,6 +50,7 @@ export const NAV: NavGroup[] = [
     items: [
       { to: "#assistant", label: "Assistant", icon: Sparkles, keywords: "chat ia" },
       { to: "/voice", label: "Voix", icon: AudioLines, keywords: "agent vocal appel" },
+      { to: "/call-sheets", label: "Fiches d'appel", icon: ClipboardList, keywords: "fiche récapitulative récap compte rendu appels importance à valider" },
       { to: "/context", label: "Contexte", icon: BookOpen, keywords: "contexte ia fiches connaissances mémoire règles procédures préférences" },
     ],
   },

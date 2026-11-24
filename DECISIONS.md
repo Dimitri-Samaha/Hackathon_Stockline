@@ -434,5 +434,51 @@ en bas des notes pour ce qui n'entre pas dans la fiche, et une importance.
   pour un appel sans décision), typage web, et sur la page Voix avec un appel tapé : la fiche apparaît à la fin de l'appel.
   **Pas vérifié** : le panneau de la fiche relation dans un navigateur ; l'apparition immédiate après l'outil de clôture (vue
   seulement à la clôture de l'enregistrement, l'ERP ayant été remis à zéro par quelqu'un d'autre pendant mon appel d'essai).
-- **Pas fait** : une page qui liste toutes les fiches du jour triées par importance. L'API la permet déjà.
+- **Page « Fiches d'appel »** (menu IA, `/call-sheets`, ajoutée à 16 h 15) : toutes les fiches, de la plus récente à la plus
+  ancienne, avec le sens de l'appel, l'heure et un lien vers la fiche du client ou du fournisseur. Vue dans le navigateur avec
+  un vrai appel de rupture. Elle se vide à chaque remise à zéro des données, comme les appels enregistrés.
+- **Pas fait** : un tri par importance sur cette page.
 
+
+## Corrections avant le dépôt (24/11, 16 h)
+
+Essais faits sur la page Voix avec un micro simulé : de la vraie parole (synthèse) envoyée dans le micro de la page, donc par
+le vrai code de la page (enregistrement WebM, une trame toutes les 100 ms, Espace maintenu puis relâché). Pas avec un vrai micro.
+
+- **« Transcription… » qui ne finit pas, erreur 408 : cause trouvée.** C'est un enregistrement qui arrive au serveur sans
+  aucune trame audio. Le fournisseur de transcription attend alors du son pendant 28 s, puis répond `408 request_timeout` ; le
+  second essai sur l'enregistrement entier échoue pareil. Reproduit à la demande (`audio_start` puis `audio_end`, zéro trame).
+  Ce n'est pas une surcharge du fournisseur. Couper l'agent en parlant marchait déjà : phrase suivante transcrite en 1,3 s.
+- **Plus grave : un appui très court donnait « Oui. »** Un appui de 60 ms sur Espace, le geste naturel pour couper l'agent,
+  envoyait 175 octets que le fournisseur transcrivait « Oui. » : un faux oui en pleine prise de commande.
+- **Corrigé côté serveur** (`services/utterance.py`, `services/voice_session.py`). Un appui de moins de 300 ms
+  (`STT_MIN_HELD_MS`) n'est plus transcrit : le tour se ferme sans réponse. Un enregistrement sans trame n'est plus envoyé au
+  fournisseur : l'agent dit « Allô ? Je vous entends mal. ». Si la transcription échoue pendant un appel (flux en direct, puis
+  enregistrement entier, plafonné à 8 s), l'agent dit la même phrase au lieu d'afficher une erreur ; l'erreur est dans le journal.
+- **Corrigé côté page** (`features/assistant/useVoiceSession.ts`). Un nouveau tour ferme toute bulle de l'appelant restée
+  ouverte ; une erreur reçue sans tour en cours ferme la dernière bulle ouverte ; un simple appui ne laisse pas de bulle.
+- **Mesuré après correction.** Appui de 60 ms : tour fermé en 40 à 70 ms, pas de « Oui. », pas de bulle. Touche tenue 1,5 s
+  sans son : « Allô ? Je vous entends mal. » tout de suite, au lieu de 28 s d'attente. Un vrai « Oui. » (touche tenue 1 s) est
+  toujours entendu. Deux prises de parole à 200 ms d'écart : la première bulle se ferme, plus de bulle bloquée.
+- **Derniers mots coupés : pas reproduit** avec `STT_FINAL_WAIT_MS` à 0. « Mettez-moi 6 faisans prêts à cuire. » revient entier
+  cinq fois sur cinq (transcription en 1,3 à 1,5 s), y compris en relâchant la touche 200 ms avant la fin de la phrase. La
+  coupure venait de l'essai « répondre sur le texte provisoire » (réglage au-dessus de 0) : on le laisse à 0.
+- **Échap et liens de la page Voix.** Avec la fiche relation ouverte, Échap ferme seulement le panneau et l'agent continue de
+  parler (`pages/voice/index.tsx`). Les liens de « ERP en direct » et le lien du bon d'achat de la fiche d'appel s'ouvrent dans
+  un nouvel onglet : quitter la page coupait la ligne. Vu dans le navigateur : panneau ouvert pendant que l'agent parle, Échap,
+  l'agent parle encore et la conversation est là ; un second Échap coupe l'agent.
+- **Fiche récapitulative.** Vue sous la conversation, pour une prise de commande et pour un appel fournisseur. L'ERP la donne
+  1,2 s après l'outil de clôture (`order_confirm`). Les 45 s vues à 14 h 30 venaient de la remise à zéro pendant l'essai.
+- **Fournisseur qui annonce « avant 5 h ».** L'agent l'acceptait : arrivée 5 h, chargeable à 6 h, après les camions de 5 h 30.
+  Règle ajoutée au prompt (`agent/call_prompt.py`) : il dit que c'est trop tard pour les premiers camions et demande une fois
+  « avant 4 h 30 », après le prix s'il y en a un à discuter, puis enregistre l'heure que le fournisseur confirme. Vu : « avant
+  5 h c'est trop tard pour nous, nos camions partent à 5 h 30. Vous pouvez être à quai avant 4 h 30 demain ? », puis, après un
+  refus, relecture des chiffres et enregistrement à 5 h, en attente de validation par l'acheteur.
+- **Rejeu des scénarios après ces corrections** (16 h 05 à 16 h 20). Les dix appels de `regulateur.json` et les dix de
+  `commande.json`, joués en texte depuis le navigateur sur le WebSocket `/voice`, données remises à zéro avant chacun, avec
+  les mêmes contrôles sur l'ERP que `make replay` et `make replay-commande` (ces deux commandes n'ont pas été relancées).
+  Appels sortants : 10 sur 10, premier son médian 1,2 s, pire 2,7 s. Prise de commande : 10 sur 10, premier son médian
+  0,9 s, pire 1,7 s. Le scénario 1 (fournisseur, « avant 5 heures ») passe avec la nouvelle règle.
+- **Vérifié aussi** : tests du service IA (183 passent), typage de la page, la fiche récapitulative en tête du panneau d'un
+  appel dans la fiche relation, données remises en état de démo (2 produits en rupture, 9 appels à passer).
+- **Pas vérifié** : un appel avec un vrai micro, dans une salle bruyante.

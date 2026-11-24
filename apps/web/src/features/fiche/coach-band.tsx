@@ -5,13 +5,12 @@
  *  one line each underneath. Fed by Server-Sent Events from the AI service (GET /ai/coach/stream), see services/coach.py.
  *  The coach may speak before the other party does (it prepares the first answer while the greeting is said). */
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { AlertTriangle, Headset, Heart, Scale, ShoppingBag, type LucideIcon } from "lucide-react";
 import type { PartyType } from "@kit/shared";
 import { AI_BASE } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Dot, SECTION_LABEL, type Tone } from "@/ui";
-import { Essentials, TEXT, useFiche } from "./fiche";
+import { Essentials, FichePanel, TEXT, useFiche } from "./fiche";
 
 export interface CoachTip { kind: "relation" | "vente" | "negociation" | "attention"; text: string; why?: string; after?: string; ms?: number; turn?: number }
 type CoachEvent = { type: "state"; live: boolean; tips: CoachTip[] } | { type: "tips"; tips: CoachTip[] } | { type: "heard"; ms: number } | { type: "end" };
@@ -48,6 +47,7 @@ export function useCoach(type?: PartyType, id?: string) {
 export function CoachBand({ type, id }: { type?: PartyType; id?: string }) {
   const { tips, live } = useCoach(type, id);
   const fiche = useFiche(type ?? "client", id ?? "");
+  const [open, setOpen] = useState(false); // his fiche, in a panel over the page: navigating away would close the line
   const turn = tips.length ? Math.max(...tips.map((t) => t.turn ?? 0)) : 0;
   const now = tips.filter((t) => (t.turn ?? 0) === turn);
   const earlier = tips.filter((t) => (t.turn ?? 0) !== turn).reverse().slice(0, 2);
@@ -57,7 +57,7 @@ export function CoachBand({ type, id }: { type?: PartyType; id?: string }) {
         <Headset size={14} strokeWidth={1.9} className={live ? "text-violet" : "text-muted-foreground"} />
         <span className={SECTION_LABEL}>{now.length ? "Conseiller · à faire au prochain tour" : "Conseiller · à savoir avant de décrocher"}</span>
         {live ? <span className="flex items-center gap-1.5 text-[11.5px] text-violet"><Dot tone="violet" pulse />écoute l'appel</span> : null}
-        {type && id ? <Link to={`/${type === "client" ? "clients" : "suppliers"}/${id}?tab=fiche`} className="ml-auto text-[11.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground">sa fiche relation</Link> : null}
+        {type && id ? <button type="button" onClick={() => setOpen(true)} className="ml-auto text-[11.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground">sa fiche relation</button> : null}
       </div>
       {now.length ? (
         <>
@@ -86,6 +86,7 @@ export function CoachBand({ type, id }: { type?: PartyType; id?: string }) {
           {id ? "Chargement de sa fiche…" : "Dès que l'appelant est reconnu, le conseiller lit sa fiche et suit l'appel."}
         </p>
       )}
+      {open && type && id ? <FichePanel type={type} id={id} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }

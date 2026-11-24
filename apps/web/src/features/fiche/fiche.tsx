@@ -8,7 +8,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BookOpenCheck, Calculator, CalendarCheck, ChevronDown, ChevronRight, Heart, History, MessageCircle, PhoneCall, PhoneIncoming,
+  BookOpenCheck, Calculator, CalendarCheck, ChevronDown, ChevronRight, ExternalLink, Heart, History, MessageCircle, PhoneCall, PhoneIncoming,
   PhoneOutgoing, Plus, Scale, ShieldAlert, Sparkles, StickyNote, ThumbsDown, TrendingUp, UserRound, X, type LucideIcon,
 } from "lucide-react";
 import type {
@@ -102,13 +102,13 @@ function lead(f: Fiche, section: FicheSectionId): FicheItem | undefined {
 }
 
 /** The three or four things to know before picking up, one column each. Shared with the coach band of the Voice page. */
-export function Essentials({ f, compact }: { f: Fiche; compact?: boolean }) {
+export function Essentials({ f, compact, narrow }: { f: Fiche; compact?: boolean; narrow?: boolean }) {
   const picks = (["commitments", "talk", "irritants", "negotiation"] as FicheSectionId[])
     .map((id) => ({ id, item: lead(f, id) }))
     .filter((p): p is { id: FicheSectionId; item: FicheItem } => !!p.item);
   if (!picks.length) return null;
   return (
-    <div className={cn("grid grid-cols-1 gap-x-6 gap-y-2.5 md:grid-cols-2", picks.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3")}>
+    <div className={cn("grid grid-cols-1 gap-x-6 gap-y-2.5", narrow ? "sm:grid-cols-2" : cn("md:grid-cols-2", picks.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"))}>
       {picks.map(({ id, item }) => {
         const s = SECTION[id];
         return (
@@ -251,8 +251,50 @@ export function FicheTab({ type, id }: { type: PartyType; id: string }) {
   );
 }
 
+/** The fiche in a side panel, for a call in progress: it opens over the page, so the call goes on (leaving the Voice page
+ *  closes the line). Read-only: what to know, the figures, every section. « Nouvel onglet » opens the full fiche beside. */
+export function FichePanel({ type, id, onClose }: { type: PartyType; id: string; onClose: () => void }) {
+  const { data: f, isLoading } = useFiche(type, id);
+  const [openRecord, setOpenRecord] = useState<string | null>(null);
+  if (openRecord) return <RecordPanel id={openRecord} onClose={() => setOpenRecord(null)} />;
+  const sections = (f?.sections ?? [])
+    .map((s) => ({ ...s, items: [...s.items].sort((a, b) => RANK[familyOf(a.origin)] - RANK[familyOf(b.origin)]) }))
+    .filter((s) => s.items.length > 0);
+  return (
+    <SidePanel id="fiche-live" title={f?.name ?? "Fiche relation"} subtitle="Fiche relation · l'appel continue" onClose={onClose} width={560}
+      actions={
+        <a href={`/${type === "client" ? "clients" : "suppliers"}/${id}?tab=fiche`} target="_blank" rel="noreferrer"
+          className="mr-1 inline-flex h-[26px] items-center gap-1 rounded-[4px] px-2 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground">
+          <ExternalLink size={13} strokeWidth={1.75} />Nouvel onglet
+        </a>
+      }>
+      {isLoading || !f ? <div className="flex flex-col gap-2">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-7 w-full" />)}</div> : (
+        <div className="flex flex-col gap-5">
+          {f.briefSource === "call" ? (
+            <div className="border-l-2 border-l-violet pl-3">
+              <div className="mb-0.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[.08em] text-violet"><PhoneCall size={12} strokeWidth={2} />Depuis le dernier appel</div>
+              <p className="text-[13.5px] font-medium leading-[20px]">{f.brief}</p>
+            </div>
+          ) : null}
+          <Essentials f={f} narrow />
+          <dl className="grid grid-cols-3 gap-x-4 gap-y-3 rounded-[6px] border border-border bg-card px-3 py-2.5">
+            {f.kpis.map((k) => (
+              <div key={k.label} className="min-w-0">
+                <dt className="truncate text-[11.5px] text-muted-foreground">{k.label}</dt>
+                <dd className={cn("num text-[14px] font-semibold leading-[20px]", k.tone ? TEXT[k.tone] : undefined)}>{k.value}</dd>
+                {k.hint ? <dd className="truncate text-[11.5px] text-muted-foreground" title={k.hint}>{k.hint}</dd> : null}
+              </div>
+            ))}
+          </dl>
+          {sections.map((s) => <SectionCard key={s.id} id={s.id} items={s.items} fresh={() => false} onOpenRecord={setOpenRecord} />)}
+        </div>
+      )}
+    </SidePanel>
+  );
+}
+
 function SectionCard({ id, items, fresh, onRetire, onOpenRecord }: {
-  id: FicheSectionId; items: FicheItem[]; fresh: (i: FicheItem) => boolean; onRetire: (i: FicheItem) => void; onOpenRecord: (id: string) => void;
+  id: FicheSectionId; items: FicheItem[]; fresh: (i: FicheItem) => boolean; onRetire?: (i: FicheItem) => void; onOpenRecord: (id: string) => void;
 }) {
   const s = SECTION[id];
   const [all, setAll] = useState(false);
@@ -265,7 +307,7 @@ function SectionCard({ id, items, fresh, onRetire, onOpenRecord }: {
         <span className="num text-[11.5px] text-muted-foreground">{items.length}</span>
       </header>
       <ul className="flex flex-col divide-y divide-border">
-        {shown.map((i) => <ItemRow key={i.id} item={i} fresh={fresh(i)} onOpenRecord={onOpenRecord} onRetire={i.origin === "computed" ? undefined : () => onRetire(i)} />)}
+        {shown.map((i) => <ItemRow key={i.id} item={i} fresh={fresh(i)} onOpenRecord={onOpenRecord} onRetire={!onRetire || i.origin === "computed" ? undefined : () => onRetire(i)} />)}
       </ul>
       {items.length > SHOWN ? (
         <button type="button" onClick={() => setAll(!all)} className="flex w-full items-center gap-1 border-t border-border px-3 py-1.5 text-[12px] text-muted-foreground hover:bg-muted/50 hover:text-foreground">

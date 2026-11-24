@@ -24,6 +24,7 @@ from app.core.utils import js_str
 from app.dependencies import ERROR_RESPONSES
 from app.routers import (
     billing,
+    call_sheets,
     client_events,
     clients,
     context,
@@ -111,6 +112,7 @@ for router in [
     intake.router,
     fiches.fiches,
     fiches.records,
+    call_sheets.router,
 ]:
     app.include_router(router, responses=ERROR_RESPONSES)
 

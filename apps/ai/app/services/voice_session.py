@@ -189,11 +189,13 @@ class VoiceConnection:
                 await self.interrupt()
                 await self.open(session_id, actor_name, call_id, client_id, bool(desk or client_id or caller_number), caller_number, voice)
             case AudioStartMessage(mime=mime, hint=hint):
+                pressed = time.monotonic()  # taken before the barge-in: how long the key is held tells a tap from a sentence
                 await self.interrupt()  # barge-in
-                self.recording = Utterance(get_stt_client(), mime, self.call_hint(hint), on_partial=self.send_partial)
+                self.recording = Utterance(get_stt_client(), mime, self.call_hint(hint), on_partial=self.send_partial, started=pressed)
             case AudioEndMessage():
                 if self.recording:
                     utterance, self.recording = self.recording, None
+                    utterance.released = time.monotonic()
                     self.start_turn(utterance=utterance)
             case TextMessage(text=text):
                 await self.interrupt()
@@ -457,7 +459,22 @@ class VoiceConnection:
         try:
             # 1. Speech → text: with a streaming STT only the last words are left to finalize
             if utterance is not None:
-                text = await utterance.text()
+                if utterance.tap():
+                    # The key was only tapped, to cut the agent: nothing was said, so nothing is transcribed and nobody
+                    # answers. These two messages close the turn on the page.
+                    await self.send(TranscriptMessage(text="", final=True))
+                    await self.send(AgentDoneMessage(text="", timings=TurnTimings()))
+                    return
+                try:
+                    text = await utterance.text()
+                except Exception as e:
+                    # The live stream and the retry on the whole recording both failed (provider down or slow, unusable
+                    # audio). On a call the agent says so like someone on a bad line and the caller repeats; outside a
+                    # call the page shows the error, as before.
+                    print(f"[ai] STT failed ({type(e).__name__}: {e})", flush=True)
+                    if not voice_call_for(conv.call, conv.intake):
+                        raise
+                    text = ""
                 timings.stt_ms = ms_since(t0)  # end of speech → final transcript
             heard = (text or "").strip()
             if not heard:

@@ -700,6 +700,7 @@ curl -s 'localhost:4000/api/orders?status=delivered&envelope=1&limit=1' | jq .to
 | POST / PATCH / DELETE | `/purchase-orders/{id}/lines[/{lineId}]` | lignes (brouillon) |
 | POST | `/purchase-orders/{id}/send` · `/receive` · `/cancel` | cycle de vie |
 | POST | `/purchase-orders/{id}/validate` · `/reject` | « à valider » : l'acheteur valide (envoie) ou refuse ce que l'agent vocal a enregistré |
+| GET | `/call-sheets?partyType=&partyId=&limit=` · `/call-sheets/{recordId}` | la fiche récapitulative d'un appel, faite par du code : mêmes lignes pour le même type d'appel, notes, importance |
 
 **Facturation**
 | Méthode | Chemin | Rôle |

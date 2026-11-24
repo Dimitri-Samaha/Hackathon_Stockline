@@ -408,3 +408,31 @@ Mesuré en envoyant de la vraie parole (synthèse, MP3) sur `/voice`, comme le m
   (`COACH_LLM_THINKING`) : ses conseils arrivent 1,4 à 1,6 s après la fin du tour (0,6 s quand il n'a rien à ajouter), sur un
   appel de trois tours. Pas de mesure d'avant pour comparer, et la qualité des conseils sans réflexion n'a pas été relue.
 
+## La fiche récapitulative de chaque appel (24/11, 14 h 30)
+
+Demande : à la fin de chaque appel de l'agent, un récapitulatif au même format pour le même type d'appel, fait par du code, avec
+en bas des notes pour ce qui n'entre pas dans la fiche, et une importance.
+
+- **Faite par du code, lue dans l'ERP** (`apps/backend/app/services/call_sheets.py`, aucun modèle) : la commande, les bons
+  d'achat, l'appel de la file tels qu'ils sont au moment où on ouvre la fiche. Une fiche rouverte après validation dit « Validé ».
+- **Un gabarit par type d'appel, toujours les mêmes lignes dans le même ordre**, « — » quand il n'y a rien : l'œil apprend où
+  regarder.
+  Rupture, appel client : Commande · Produit en rupture · Décision du client · Écrit dans l'ERP · Validation · Suite à donner.
+  Rupture ou commande en avance, appel fournisseur : Produit · Déjà commandé · En plus · Prix annoncé · Bons d'achat · Reste à
+  couvrir · Suite à donner.
+  Prise de commande : Commande · Lignes · Refusé par l'ERP · Transmis à l'équipe · Validation · Suite à donner.
+  Message d'un fournisseur : Message · Pour · Commandes en cours chez lui · Suite à donner.
+- **Notes en bas** : ce que l'interlocuteur a ajouté, une demande en fin d'appel, la note de la commande, le nombre de questions
+  de stock ou de prix, et le résumé que le modèle écrit après l'appel, signalé comme tel. C'est la seule partie non calculée.
+- **Importance** calculée à partir de ce qui reste à faire : pas de décision du client ou pas de réponse du fournisseur (3), prix
+  au-dessus du maximum (3), demande à reprendre ou compte bloqué (3), quelque chose à valider (2), il manque encore de la
+  marchandise (2), refus de l'ERP pendant l'appel (2), livraison aujourd'hui ou commande de plus de 1 000 € (1).
+  5 et plus : haute ; 2 à 4 : normale ; moins : basse. Les raisons sont écrites à côté. Ces poids sont les nôtres.
+- **Où on la voit** : sous la conversation de la page Voix dès que l'appel est réglé (un outil de clôture a réussi) ou clos, et
+  en tête du panneau d'un appel dans la fiche relation. `GET /api/call-sheets?partyType=&partyId=` et `/api/call-sheets/{id}`.
+- **Vérifié** : `make smoke` et `make smoke-commande` (lignes et ordre par type, valeurs lues dans l'ERP, importance plus haute
+  pour un appel sans décision), typage web, et sur la page Voix avec un appel tapé : la fiche apparaît à la fin de l'appel.
+  **Pas vérifié** : le panneau de la fiche relation dans un navigateur ; l'apparition immédiate après l'outil de clôture (vue
+  seulement à la clôture de l'enregistrement, l'ERP ayant été remis à zéro par quelqu'un d'autre pendant mon appel d'essai).
+- **Pas fait** : une page qui liste toutes les fiches du jour triées par importance. L'API la permet déjà.
+

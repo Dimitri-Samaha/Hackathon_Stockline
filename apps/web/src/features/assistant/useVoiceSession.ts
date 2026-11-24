@@ -74,7 +74,13 @@ export function useVoiceSession() {
     audioMime.current = undefined;
     discardAudio.current = true;
     setTurns((ts) => [
-      ...ts.map((t) => (t.id === prev && !t.agent.done ? { ...t, agent: { ...t.agent, done: true, interrupted: true } } : t)),
+      // The turn in progress is cut by this one. And no caller bubble stays open behind a new turn: a transcription
+      // that never came back (provider down, turn cancelled on the server) would spin forever.
+      ...ts.map((t) => {
+        const cut = t.id === prev && !t.agent.done;
+        if (!cut && t.caller.status === "final") return t;
+        return { ...t, caller: { ...t.caller, status: "final" as const }, agent: { ...t.agent, done: true, interrupted: cut || t.agent.interrupted } };
+      }),
       { id, caller, agent: { text: "", tools: [], done: false } },
     ]);
     return id;
@@ -184,6 +190,8 @@ export function useVoiceSession() {
         break;
       case "agent_done":
         patchTurn(id, (t) => ({ ...t, timings: m.timings, agent: { ...t.agent, done: true, text: t.agent.text || m.text } }));
+        // A tap on the key (to cut the agent): nothing was said and nobody answered, so no bubble is kept for it.
+        if (!m.text) setTurns((ts) => ts.filter((t) => t.id !== id || t.caller.text || t.agent.text || t.agent.tools.length || t.agent.error));
         if (audioMime.current === MOCK_TTS_MIME && turnHasAudio.current) speak(m.text, id);
         else if (!turnHasAudio.current || !player.current) setActivity((a) => (a === "thinking" ? "idle" : a));
         // The browser may refuse to play the audio (no click on the page yet): never stay on « L'agent réfléchit ».
@@ -193,7 +201,12 @@ export function useVoiceSession() {
         break;
       case "error":
         setLastError(m.message);
-        if (id != null) patchTurn(id, (t) => ({ ...t, caller: { ...t.caller, status: "final" }, agent: { ...t.agent, done: true, error: m.message } }));
+        // With no turn in progress (an earlier message closed it), the error still closes the last bubble left open:
+        // the page never looks frozen on « Transcription… ».
+        setTurns((ts) => {
+          const target = id ?? [...ts].reverse().find((t) => t.caller.status !== "final" || !t.agent.done)?.id;
+          return target == null ? ts : ts.map((t) => (t.id === target ? { ...t, caller: { ...t.caller, status: "final" as const }, agent: { ...t.agent, done: true, error: m.message } } : t));
+        });
         currentTurn.current = undefined;
         setActivity((a) => (a === "thinking" ? "idle" : a));
         break;

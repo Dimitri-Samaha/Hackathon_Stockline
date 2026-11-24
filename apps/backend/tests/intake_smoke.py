@@ -147,6 +147,15 @@ first = a.get("orderId")
 check("un client peut alors commander dessus", result(a, PAVE).get("status") == "added", a.get("results"))
 s, a = call("POST", f"/api/intake/clients/{EQUIV}/confirm", {"orderId": first})
 check("sa commande attend la validation elle aussi", a.get("toValidate") and get(f"/api/orders/{first}")["status"] == "to_validate", a.get("summary"))
+s, rec = call("POST", "/api/call-records", {"key": "smoke-desk", "partyType": "client", "partyId": EQUIV, "direction": "inbound", "purpose": "order", "orderId": first,
+                                           "turns": [{"speaker": "them", "text": "Bonjour, du pavé de cerf."}], "actions": [{"tool": "order_add", "ok": True}, {"tool": "stock_price", "ok": True}]})  # fmt: skip
+sheet = get(f"/api/call-sheets/{rec['id']}")
+rows = {r["label"]: r["value"] for r in sheet.get("rows", [])}
+check("fiche récapitulative d'une prise de commande : six lignes fixes, la commande et sa validation lues dans l'ERP",
+      sheet.get("kind") == "order" and list(rows) == ["Commande", "Lignes", "Refusé par l'ERP", "Transmis à l'équipe", "Validation", "Suite à donner"]
+      and rows["Validation"] == "Commande à valider" and rows["Refusé par l'ERP"] == "—" and "CMD-" in rows["Commande"], rows)
+check("… importance calculée (à valider), et en bas ce qui n'est pas sur la fiche", sheet["importance"]["level"] in ("normale", "haute")
+      and "à valider par l'équipe" in sheet["importance"]["reasons"] and any("question(s) de stock" in n for n in sheet.get("notes", [])), sheet.get("importance"))
 left = get("/api/intake/product", q=PAVE, clientId=NO_SUBST, date=later).get("available", 0)
 check("… et elle compte : le client suivant ne se voit pas promettre les mêmes kilos", abs(left - (after - qty)) < 0.6, (after, qty, left))
 s, x = call("POST", f"/api/purchase-orders/{po_id}/reject", {"reason": "trop cher"}, actor="user")

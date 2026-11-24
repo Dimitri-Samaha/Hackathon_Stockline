@@ -116,6 +116,36 @@ check("freed stock serves the next client: his call is cancelled", nancay["statu
 status, res = call("POST", f"/api/calls/{calls['Les Jardins et Bois de Sologne']['id']}/supplier-answer", {"confirmedQty": 0, "note": "Saison terminée."})
 check("supplier with nothing to sell: call closed, no purchase order sent", status == 200 and "purchaseOrderId" not in res["call"]["outcome"], res)
 
+# ── La fiche récapitulative: same rows in the same order for the same kind of call, built by code.
+def record(c: dict, party: str) -> dict:
+    who = c[party]
+    body = {"key": f"smoke-{c['id']}", "partyType": party, "partyId": who["id"], "direction": "outbound", "purpose": "shortage", "callId": c["id"],
+            "contact": who.get("contact"), "turns": [{"speaker": "us", "text": "Bonjour."}, {"speaker": "them", "text": "Oui, bonjour."}]}  # fmt: skip
+    return call("POST", "/api/call-records", body)[1]
+
+
+rec_client, rec_sup, rec_open = record(domaine, "client"), record(sup, "supplier"), record(marco, "client")
+status, sheet = call("GET", f"/api/call-sheets/{rec_client['id']}")
+check("client sheet: the change on the prepared order still waits, the sheet says so", next(r["value"] for r in sheet["rows"] if r["label"] == "Validation") == "À valider par l'équipe", sheet.get("rows"))
+call("POST", f"/api/orders/{domaine['order']['id']}/validate", actor="user")  # the back-order was validated above: now the order itself
+status, sheet = call("GET", f"/api/call-sheets/{rec_client['id']}")
+labels = [r["label"] for r in sheet.get("rows", [])] if status == 200 else []
+CLIENT_ROWS = ["Commande", "Produit en rupture", "Décision du client", "Écrit dans l'ERP", "Validation", "Suite à donner"]
+check("client sheet: the six rows of a shortage call, in order", sheet.get("kind") == "client_shortage" and labels == CLIENT_ROWS, labels)
+values = {r["label"]: r["value"] for r in sheet.get("rows", [])}
+check("… the decision and what was written come from the ERP (back-order, validated by a person)",
+      values.get("Décision du client", "").startswith("Reliquat") and "reliquat CMD-" in values.get("Écrit dans l'ERP", "") and values.get("Validation") == "Validé", values)
+status, other = call("GET", f"/api/call-sheets/{rec_open['id']}")
+check("a call with no decision has the same rows, and a higher importance", [r["label"] for r in other.get("rows", [])] == CLIENT_ROWS
+      and other["importance"]["score"] > sheet["importance"]["score"] and other["importance"]["reasons"], other.get("importance"))
+status, ssheet = call("GET", f"/api/call-sheets/{rec_sup['id']}")
+slabels = [r["label"] for r in ssheet.get("rows", [])] if status == 200 else []
+check("supplier sheet: its own seven rows, purchase orders named with their status", ssheet.get("kind") == "supplier_shortage"
+      and slabels == ["Produit", "Déjà commandé", "En plus", "Prix annoncé", "Bons d'achat", "Reste à couvrir", "Suite à donner"]
+      and "ACH-" in next(r["value"] for r in ssheet["rows"] if r["label"] == "Bons d'achat"), ssheet.get("rows"))
+status, listed = call("GET", f"/api/call-sheets?partyType=client&partyId={domaine['client']['id']}")
+check("the sheets of a client's calls are listed", status == 200 and [s["recordId"] for s in listed] == [rec_client["id"]], listed)
+
 # ── A part now, the rest on a later delivery; the change is written on the order itself.
 call("POST", "/api/admin/reset")
 call("POST", "/api/shortages/plan")

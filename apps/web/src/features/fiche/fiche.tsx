@@ -18,6 +18,7 @@ import { AI_BASE, API_BASE, ApiRequestError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtDateTime, fmtRelative, fmtTime } from "@/lib/format";
 import { useOnActivity } from "@/lib/queries";
+import { CallSheetCard } from "./call-sheet";
 import {
   Badge, Button, EmptyState, Field, IconButton, Input, SECTION_LABEL, Section, Segmented, Select, SidePanel, Skeleton, Stat, StatGrid,
   Textarea, toast, type Tone,
@@ -478,6 +479,7 @@ function RecordPanel({ id, onClose }: { id: string; onClose: () => void }) {
     <SidePanel id="fiche-record" title={r ? `Appel ${r.direction === "outbound" ? "sortant" : "entrant"} · ${r.purposeLabel}` : "Appel"} subtitle={r ? `${them} · ${fmtDateTime(r.startedAt)} · ${r.agent}` : undefined} onClose={onClose} width={560}>
       {isLoading || !r ? <div className="flex flex-col gap-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-8 w-full" />)}</div> : (
         <div className="flex flex-col gap-5">
+          <CallSheetCard recordId={id} />
           {r.analysis?.summary ? (
             <Section title="En bref">
               <p className="text-[13px] leading-relaxed">{r.analysis.summary}</p>

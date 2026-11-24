@@ -76,5 +76,6 @@ function Row({ e, fresh }: { e: ActivityEvent; fresh: boolean }) {
     </>
   );
   const cls = cn("group relative flex items-start gap-2 border-b border-border bg-violet/[.03] px-4 py-2.5 transition-colors hover:bg-violet/[.07]", fresh && "animate-flash");
-  return <li>{to ? <Link to={to} className={cls}>{body}</Link> : <div className={cls}>{body}</div>}</li>;
+  // New tab: leaving the Voice page would close the line.
+  return <li>{to ? <Link to={to} target="_blank" rel="noreferrer" className={cls}>{body}</Link> : <div className={cls}>{body}</div>}</li>;
 }

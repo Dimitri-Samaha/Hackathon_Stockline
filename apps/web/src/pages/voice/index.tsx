@@ -17,6 +17,7 @@ import { CallBanner, CallBriefCard, callContact, callWho, isOpen, useCallBrief, 
 import { CallerCard, CallerPicker, SupplierCard, VoicePicker, useCallerBrief, useSupplierBrief } from "@/features/commande/caller";
 import { CommandMode } from "./command";
 import { CoachBand } from "@/features/fiche/coach-band";
+import { CallSheetBand } from "@/features/fiche/call-sheet";
 import { LiveActivity } from "./live-activity";
 import { MetricsBar } from "./metrics";
 import { LevelBars, Timeline } from "./timeline";
@@ -74,7 +75,8 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
         if (e.repeat || spaceDown.current) return;
         spaceDown.current = true;
         void vRef.current.startTalking();
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !document.querySelector("[data-side-panel]")) {
+        // With a panel open over the page (the fiche relation), Échap only closes the panel: the agent keeps speaking.
         vRef.current.stopPlayback();
       }
     };
@@ -139,6 +141,12 @@ function CallMode({ modeSwitch }: { modeSwitch: ReactNode }) {
           <Timeline turns={v.turns} activity={v.activity} level={v.level} over={!!callId && callOver} callerLabel={callId && brief.data ? (callContact(brief.data) ?? callWho(brief.data)) : undefined} />
           {callId || desk ? (
             <CoachBand
+              type={callId ? brief.data?.kind : v.caller?.supplierId ? "supplier" : callerId ? "client" : undefined}
+              id={callId ? (brief.data?.kind === "supplier" ? brief.data?.supplier?.id : brief.data?.client?.id) : (v.caller?.supplierId ?? callerId ?? undefined)}
+            />
+          ) : null}
+          {callId || desk ? (
+            <CallSheetBand
               type={callId ? brief.data?.kind : v.caller?.supplierId ? "supplier" : callerId ? "client" : undefined}
               id={callId ? (brief.data?.kind === "supplier" ? brief.data?.supplier?.id : brief.data?.client?.id) : (v.caller?.supplierId ?? callerId ?? undefined)}
             />

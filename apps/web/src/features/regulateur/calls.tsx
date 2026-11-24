@@ -136,7 +136,7 @@ export function CallBriefCard({ call: c, bare }: { call: CallBrief; /** the call
           {typeof c.outcome?.needsValidation === "string" ? (
             <p className="mt-2 text-[12.5px] text-warning">
               Prix au-dessus du maximum : l'agent n'a pas accepté.{" "}
-              <Link to={`/purchase-orders/${c.outcome.needsValidation}`} className="underline underline-offset-2">Brouillon à valider par l'acheteur</Link>
+              <Link to={`/purchase-orders/${c.outcome.needsValidation}`} target="_blank" rel="noreferrer" className="underline underline-offset-2">Brouillon à valider par l'acheteur</Link>
             </p>
           ) : null}
           {typeof c.followUp === "string" && c.followUp ? <p className="mt-2 text-[12.5px] text-warning">Suite à donner : {c.followUp}</p> : null}

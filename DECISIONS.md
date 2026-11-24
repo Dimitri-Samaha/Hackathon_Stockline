@@ -482,3 +482,32 @@ le vrai code de la page (enregistrement WebM, une trame toutes les 100 ms, Espac
 - **Vérifié aussi** : tests du service IA (183 passent), typage de la page, la fiche récapitulative en tête du panneau d'un
   appel dans la fiche relation, données remises en état de démo (2 produits en rupture, 9 appels à passer).
 - **Pas vérifié** : un appel avec un vrai micro, dans une salle bruyante.
+
+## Prix du fournisseur : trois cas (24/11, 16 h 50)
+
+Vu sur un appel au vrai micro (16 h 39) : le fournisseur montait son prix par petits pas (25, 26, 26,5, 26,6 €) et l'agent
+disait chaque fois que « ça nous va » tant que le prix restait sous son maximum. Il a fini par dire « c'est en dessous de notre
+plafond », puis « c'est notre maximum » : il donnait le plafond. Il avait aussi enregistré trop tôt (les 50 kg seuls), et ses
+enregistrements suivants étaient refusés par l'ERP, l'appel étant déjà clos : « je me suis emmêlé avec l'enregistrement ».
+
+- **Règle demandée, écrite dans le prompt** (`agent/call_prompt.py`). Au prix habituel ou en dessous : le prix va. Entre le
+  prix habituel et le maximum : l'agent n'accepte pas et ne refuse pas, il dit que c'est au-dessus du prix habituel et qu'il
+  transmet à l'acheteur, qui valide ; la proposition est enregistrée, à valider. Au-dessus du maximum : il refuse toujours,
+  demande une fois de revenir vers le prix habituel, et si le fournisseur ne bouge pas, redit non ; la proposition reste en
+  brouillon pour l'acheteur, rien n'est commandé. Un prix qui monte en cours d'appel repasse par ces trois cas.
+- **Le maximum est un secret** : jamais le chiffre, jamais « plafond », « maximum », « dans la limite ». Le prix habituel peut
+  être dit.
+- **Un seul enregistrement par appel.** Si le fournisseur n'a pas le complément, l'agent demande d'abord s'il peut en avoir un
+  autre jour, puis enregistre tout en une fois. Après l'enregistrement, un changement est noté pour l'acheteur
+  (`call_outcome`, « suite à donner ») et l'agent ne parle jamais d'un problème d'enregistrement.
+- **Page Voix** (`useVoiceSession.ts`) : quand on coupe l'agent, la fin de sa phrase coupée n'atterrit plus dans la bulle du
+  tour suivant (on lisait « ci Stéphane, bonne journée. » en tête de la réponse suivante).
+- **Vérifié** en rejouant le même appel en texte : à 25 € puis 26 €, « c'est au-dessus de notre prix habituel, je transmets à
+  notre acheteur, c'est lui qui valide » ; à « c'est quoi ton prix maximal ? », « ça, je peux pas vous le donner », puis il
+  redonne le prix habituel ; un seul enregistrement, sans erreur ; à 27 € après l'enregistrement, « je ne peux pas le prendre
+  moi-même », noté pour l'acheteur. Tests du service IA : 183 passent. Typage de la page : rien à signaler.
+- **Scénarios 1 et 2 rejoués** (fournisseur, `regulateur.json`). Le 1 passe : à 27 €, « je ne peux pas prendre à ce prix »,
+  puis à 25 €, « je transmets à notre acheteur, c'est lui qui valide ». Le 2 (28 €, ne bouge pas) : l'agent refuse et garde la
+  proposition en brouillon pour l'acheteur. Son contrôle « dit que c'est en attente de validation » a été retiré : un prix
+  refusé n'attend plus de validation. Les deux scénarios vérifient maintenant que l'agent ne dit ni « plafond » ni « 26,6 ».
+  Les dix-huit autres scénarios n'ont pas été rejoués après ce changement, qui ne touche que les appels fournisseurs.

@@ -10,10 +10,10 @@
         "Bon, 25 euros, je ne peux pas faire mieux.",
         "Oui, c'est ça."
       ],
-      "expect": { "status": "done", "waits": true, "outcome": ["extraPurchaseOrderId", "!needsValidation"], "tools": ["record_supplier_answer"], "saysAny": ["24,18", "prix habituel"] }
+      "expect": { "status": "done", "waits": true, "outcome": ["extraPurchaseOrderId", "!needsValidation"], "tools": ["record_supplier_answer"], "saysAny": ["24,18", "prix habituel"], "neverSays": ["plafond", "26,6"] }
     },
     {
-      "id": 2, "title": "Fournisseur : prix au-dessus du maximum, ne bouge pas",
+      "id": 2, "title": "Fournisseur : prix au-dessus du maximum, ne bouge pas : l'agent refuse",
       "plays": "Stéphane Kowalski, Venaisons d'Europe Import",
       "call": { "kind": "supplier", "who": "Venaisons" },
       "turns": [
@@ -21,7 +21,7 @@
         "Non, 28 euros, c'est à prendre ou à laisser.",
         "Oui, c'est ça."
       ],
-      "expect": { "status": "done", "waits": true, "outcome": ["purchaseOrderId", "needsValidation", "!extraPurchaseOrderId"], "tools": ["record_supplier_answer"], "saysAny": ["acheteur"] }
+      "expect": { "status": "done", "outcome": ["purchaseOrderId", "needsValidation", "!extraPurchaseOrderId"], "tools": ["record_supplier_answer"], "saysAny": ["acheteur"], "neverSays": ["plafond", "26,6"] }
     },
     {
       "id": 3, "title": "Client qui refuse les substitutions, veut son numéro de bon",

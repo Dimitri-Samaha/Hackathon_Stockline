@@ -58,6 +58,9 @@ export function useVoiceSession() {
   const player = useRef<SegmentPlayer>();
   const audioMime = useRef<string>();
   const discardAudio = useRef(false); // audio of an interrupted turn still draining
+  // A turn was just started from this page (key pressed, sentence typed). Until the server says what it heard for it,
+  // the agent messages that still arrive belong to the turn it cut: they must not land in the new bubble.
+  const cutTail = useRef(false);
   const releasedAt = useRef<number>();
   const turnHasAudio = useRef(false);
 
@@ -130,6 +133,10 @@ export function useVoiceSession() {
     let m: VoiceServerMessage;
     try { m = JSON.parse(ev.data); } catch { return; }
     const id = currentTurn.current;
+    if (cutTail.current) {
+      if (m.type === "transcript") cutTail.current = false;
+      else if (m.type === "agent_text" || m.type === "agent_tool" || m.type === "agent_audio_start" || m.type === "agent_audio_end" || m.type === "agent_done") return;
+    }
     switch (m.type) {
       case "ready":
         sessionId.current = m.sessionId;
@@ -312,6 +319,7 @@ export function useVoiceSession() {
     };
     void audioCtx.current?.resume();
     rec.start(100); // a chunk every 100 ms: the STT hears the words while they are spoken
+    cutTail.current = true;
     newTurn({ text: "", at: Date.now(), status: "recording" });
     setActivity("recording");
     setLastError(undefined);
@@ -336,6 +344,7 @@ export function useVoiceSession() {
     const v = text.trim();
     if (!v || conn !== "ready") return;
     stopPlayback();
+    cutTail.current = true;
     newTurn({ text: v, at: Date.now(), status: "final", typed: true });
     send({ type: "text", text: v });
     releasedAt.current = performance.now();
@@ -346,6 +355,7 @@ export function useVoiceSession() {
   const reset = useCallback(() => {
     stopPlayback();
     send({ type: "reset" });
+    cutTail.current = false;
     currentTurn.current = undefined;
     setTurns([]);
     setCaller(undefined); // the server says again who is calling if he was picked on the page

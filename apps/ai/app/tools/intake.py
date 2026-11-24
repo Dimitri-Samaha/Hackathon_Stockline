@@ -79,7 +79,7 @@ def slim_order(o: dict | None) -> dict | None:
     below = o.get("belowMinimum")
     return without_none({
         "status": STATUS.get(o["status"], o["status"]),
-        "toValidate": "modification enregistrée, en attente de validation par l'équipe" if o.get("pendingChanges") else None,
+        "toValidate": "modification enregistrée, en attente de validation par l'équipe : dis-le, et dis qu'on le prévient dès que c'est validé" if o.get("pendingChanges") else None,
         "delivery": o.get("deliveryLabel"),
         "lines": [_line(l) for l in o.get("lines", [])],
         "totalHt": o.get("totalHt"),

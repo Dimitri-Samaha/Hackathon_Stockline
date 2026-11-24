@@ -353,11 +353,11 @@ def _tell_supplier(ctx: Ctx, po: Doc, accepted: bool, changes: list[str] | None 
         p = crud.products.get(l["productId"]) or {"name": l["productId"], "unit": ""}
         return f"{fr_num(l['qty'])} {p['unit']} de {p['name']} à {fmt_eur(l['unitPrice'])}"
 
-    detail = " ; ".join(changes) if changes else ", ".join(said(l) for l in po["lines"]) or "aucune ligne"
+    detail = " ; ".join(c.rstrip(".") for c in changes) if changes else ", ".join(said(l) for l in po["lines"]) or "aucune ligne"
     supplier_events.create_supplier_event(ctx, po["supplierId"], {
         "type": "note",
         "title": f"À prévenir : {what} {verdict} ({po['number']})",
-        "description": f"{what.capitalize()} attendue le {fr_day(po['expectedDate'])} {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
+        "description": f"{what.capitalize()} (arrivage attendu {fr_day(po['expectedDate'])}) {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
                        "L'agent vocal a dit au fournisseur qu'il serait prévenu : le lui confirmer.",
         "status": "open", "purchaseOrderId": po["id"],
     })  # fmt: skip

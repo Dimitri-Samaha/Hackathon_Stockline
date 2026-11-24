@@ -838,7 +838,7 @@ def change_order(ctx: Ctx, client_id: str, input: Doc) -> Doc:
     touched: set[str] = set()
     was, n0 = (orders.snapshot(order) if order["status"] in VALIDATED else None), orders.pending_count(order)
     waits = orders.needs_person(ctx) and (was is not None or order["status"] == "to_validate")
-    tail = f" C'est enregistré, {WAITING}." if waits else ""
+    tail = f" C'est enregistré, {WAITING} ; le client est prévenu dès que c'est validé." if waits else ""
 
     if input.get("cancel"):
         orders.cancel_order(ctx, oid)

@@ -422,11 +422,11 @@ def _tell_client(ctx: Ctx, order: Doc, accepted: bool, changes: list[str] | None
         p = crud.products.get(l["productId"]) or {"name": l["productId"], "unit": ""}
         return f"{fr_num(line_qty(l))} {p['unit']} de {p['name']}"
 
-    detail = " ; ".join(changes) if changes else ", ".join(said(l) for l in order["lines"]) or "aucune ligne"
+    detail = " ; ".join(c.rstrip(".") for c in changes) if changes else ", ".join(said(l) for l in order["lines"]) or "aucune ligne"
     client_events.create_client_event(ctx, client["id"], {
         "type": "note",
         "title": f"À prévenir : {what} {verdict} ({order['number']})",
-        "description": f"{what.capitalize()} pour la livraison du {fr_day(order['deliveryDate'])} {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
+        "description": f"{what.capitalize()} (livraison {fr_day(order['deliveryDate'])}) {verdict} par {ctx.actor_name or 'l’équipe'} : {detail}. "
                        "L'agent vocal a dit au client qu'il serait prévenu : le lui confirmer.",
         "status": "open", "orderId": order["id"], "tags": ["a-prevenir", "validation"],
     })  # fmt: skip

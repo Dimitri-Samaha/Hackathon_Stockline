@@ -314,6 +314,20 @@ interlocuteur, et une personne valide dans l'ERP. Jusqu'ici il confirmait les co
 - **Vérifié sans modèle** : `make smoke`, `make smoke-commande`, `make smoke-prevision`, `make smoke-fiches` (l'agent ne peut pas
   valider, une personne valide ou refuse, la tournée est attribuée à la validation, la ligne « À prévenir » est écrite, le
   refus remet la commande comme avant), les tests du service IA, le typage web.
+- **Vérifié avec le vrai modèle (texte, sans micro), vers 10 h 10** : trois appels entrants. Commande simple : « Je
+  l'enregistre ? », puis « C'est enregistré : … La commande est en attente de validation chez nous, et on vous prévient dès
+  qu'elle est validée » ; commande « à valider » dans l'ERP. Cliente qui refuse les substitutions, numéro de bon : même fin.
+  Rappel d'un client sur sa commande déjà confirmée : « La modification est enregistrée et attend la validation de l'équipe »,
+  la commande reste confirmée, marquée avec ses deux changements. Premier son médian 926 ms, pire 1 359 ms, sur 11 tours.
+  Un appel fournisseur : « C'est enregistré … La commande part en validation chez notre acheteur, et on vous confirme dès
+  qu'elle est validée ». Deux appels de rupture chez des clients : « Les 19,5 kg de pavé de cerf sont enregistrés pour demain.
+  C'est en attente de validation chez nous, et on vous prévient dès que c'est validé », et la même chose en tutoyant.
+- **Pas vérifié avec le vrai modèle** : l'état de l'ERP après ces appels sortants (un autre rejeu remettait les données à
+  zéro en même temps que le mien ; ce chemin est couvert sans modèle par `make smoke`), et la latence des appels sortants
+  avec les nouvelles phrases du prompt (6 tours mesurés pendant que deux rejeux tournaient : premier mot du modèle vers
+  3 s au lieu de 1,9 s, non concluant). `make replay` et `make replay-commande` sont à relancer seuls.
+- **Vérifié dans le navigateur** : l'onglet « À valider » liste la commande modifiée avec son étiquette, la fiche montre
+  l'encadré et les deux boutons, « Valider la modification » la valide et écrit la ligne « À prévenir » chez le client.
 
 
 ## Le Régulateur : vérification du 24/11 vers 9 h 30
@@ -333,6 +347,41 @@ interlocuteur, et une personne valide dans l'ERP. Jusqu'ici il confirmait les co
   « Appel terminé ».
 - Sur l'arbre du moment : contrôles du Régulateur, de la prévision, de la prise de commande et des fiches passés sur un ERP
   local, 183 tests du service IA, typage du front et garde-fous de design.
-- **Pas vérifié** : ces cinq appels datent d'avant le passage « l'agent enregistre, l'équipe valide » (vers 9 h 40) ; la
-  phrase « en attente de validation » n'a pas été réentendue sur les appels de rupture. Le PC a redémarré avant le rejeu
-  des dix scénarios : `make replay` reste à lancer. Toujours pas de micro.
+- Ces cinq appels datent d'avant le passage « l'agent enregistre, l'équipe valide » (vers 9 h 40) : voir le rejeu ci-dessous,
+  fait après. Toujours pas de micro.
+
+### Rejeu des dix scénarios du Régulateur avec la validation (24/11 vers 10 h 15)
+
+Depuis le navigateur, même logique que `make replay` (données remises à zéro avant chaque appel, phrases tapées sur le vrai
+WebSocket, ERP vérifié, et l'agent doit avoir dit que c'est en attente de validation). Le PC avait redémarré une demi-heure
+plus tôt ; le kit venait d'être relancé.
+
+| # | Scénario | Tours | totalMs médian | totalMs pire | Réussi |
+|---|---|---|---|---|---|
+| 1 | Fournisseur : confirme, complément trop cher, puis s'aligne | 4 | 1 208 | 2 601 | oui |
+| 2 | Fournisseur : prix au-dessus du maximum, ne bouge pas | 5 | 1 208 | 2 188 | non, puis oui après correction |
+| 3 | Client qui refuse les substitutions, numéro de bon | 2 | 896 | 1 210 | oui |
+| 4 | Grand compte qui accepte un équivalent | 2 | 1 392 | 1 571 | oui |
+| 5 | Camion déjà parti, client attentif à l'origine | 2 | 1 214 | 1 222 | oui |
+| 6 | Client qu'on tutoie, commande de demain | 2 | 1 164 | 1 209 | oui |
+| 7 | Cèpes terminés, pas d'autre champignon | 2 | 726 | 896 | oui |
+| 8 | Produit en plus et demande de remise pendant l'appel | 4 | 1 578 | 3 111 | oui |
+| 9 | Mauvaise personne au téléphone | 1 | 1 210 | 1 210 | oui |
+| 10 | Change d'avis deux fois | 3 | 1 211 | 1 437 | oui |
+
+**9 sur 10 au premier passage.** Sur les 27 tours : premier son à 1 209 ms en médiane, 3 111 ms au pire (le « Euh… » à 1,2 s
+compte comme premier son) ; premier mot du modèle à 1 958 ms en médiane, 4 785 ms au pire, 12 tours sur 27 au-dessus de 2 s.
+
+- **Scénario 2, l'échec** : le fournisseur dit « demain matin » sans heure. L'agent demandait l'heure d'arrivée, et la
+  redemandait quatre fois quand on lui répondait autre chose, sans jamais enregistrer. La règle du prompt disait « demande à
+  quelle heure il livre ». Elle dit maintenant : une seule fois dans l'appel, et sans réponse nette on enregistre sans heure
+  (4 h 30 par défaut). Rejoué : enregistré au deuxième tour, brouillon à valider pour les 30 kg à 28 €, « notre acheteur
+  doit le valider ». Scénario 1 rejoué après la correction : réussi (« arrivée avant 5 h » gardée).
+- **Heure annoncée, rejoué après** : « pas avant 14 heures ». L'agent dit que ça ne partira pas avec les premiers camions,
+  demande une fois plus tôt, puis enregistre : « 50 kg confirmés pour demain mercredi (arrivée 14 h, chargeable à partir de
+  15 h) (changement à valider par l'acheteur) ».
+- **Partie maintenant, reste un autre jour, rejoué après** : « 9 kg demain mercredi, et 3,5 kg de plus jeudi 26 novembre. Les
+  7 kg restants ne seront pas livrés. C'est en attente de validation chez nous, et on te prévient dès que c'est validé. »
+- **Vu pendant le rejeu** : deux fois, la file d'appels était vide juste après la remise à zéro (sans doute un autre test qui
+  remettait les données à zéro au même moment sur le même kit ; non confirmé). Relancé seul, le rejeu passe.
+- **Pas vérifié** : les dix n'ont pas été rejoués ensemble après la correction du scénario 2 ; `make replay` depuis WSL ; le micro.

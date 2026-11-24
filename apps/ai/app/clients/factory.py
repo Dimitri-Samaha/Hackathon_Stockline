@@ -132,12 +132,17 @@ def get_fiche_llm_client() -> LLMClient:
 
 @cache
 def get_coach_llm_client() -> LLMClient:
-    """The model of the live coach (services/coach.py): COACH_LLM_MODEL if set, else the call model."""
-    if not settings.coach_model:
-        return get_call_llm_client()
-    if settings.coach_model == settings.llm.model:
-        return get_llm_client()
-    return make_llm_client(replace(settings.llm, model=settings.coach_model))
+    """The model of the live coach (services/coach.py): COACH_LLM_MODEL if set, else the call model. Its own client, never
+    the agent's: it answers without thinking first (COACH_LLM_THINKING=adaptive lets it think), so that its advice is
+    there before the next sentence and its request is over when the agent's next one starts. The agent never waits for it."""
+    import os
+
+    model = settings.coach_model or settings.llm.call_model or settings.llm.model
+    client = make_llm_client(replace(settings.llm, model=model))
+    thinking = os.environ.get("COACH_LLM_THINKING", "disabled").strip().lower()
+    if thinking not in ("", "adaptive", "on", "default") and hasattr(client, "thinking"):
+        client.thinking = thinking
+    return client
 
 
 @cache

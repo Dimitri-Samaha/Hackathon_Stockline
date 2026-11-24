@@ -28,6 +28,14 @@ from .ws import chunked, once, open_ws, sending
 
 URL = "wss://stt-rt.soniox.com/transcribe-websocket"
 FINALIZE = json.dumps({"type": "finalize"})
+# Naming the container spares the provider its format detection on the first bytes (measured below in DECISIONS.md).
+# The first refusal of a named format switches every later stream back to "auto".
+FORMATS = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac"}
+_named_formats = True
+
+
+def audio_format(mime: str | None) -> str:
+    return FORMATS.get((mime or "").split(";")[0].strip().lower(), "auto") if _named_formats else "auto"
 MAX_TERMS_CHARS = 6000  # context terms budget, first terms first (Soniox limits the whole context's size)
 
 
@@ -38,10 +46,10 @@ class SonioxSTT(STTClient):
     def __init__(self, api_key: str, model: str = "stt-rt-v6", language: str = "fr", connect: Callable = open_ws):
         self.api_key, self.model, self.language, self.connect = api_key, model, language, connect
 
-    def start_request(self, hint: str | None) -> dict:
+    def start_request(self, hint: str | None, fmt: str = "auto") -> dict:
         req: dict = {
             "model": self.model,
-            "audio_format": "auto",
+            "audio_format": fmt,
             "language_hints": [self.language],
             "enable_endpoint_detection": True,  # final words at each pause, not only at the end
         }
@@ -56,18 +64,23 @@ class SonioxSTT(STTClient):
 
     async def transcribe(self, audio: bytes, mime: str, hint: str | None = None) -> str:
         text = ""
-        async for update in self.transcribe_stream(once(*chunked(audio)), mime, hint):
+        async for update in self.transcribe_stream(once(*chunked(audio)), mime, hint, fmt="auto"):  # the safe path: detection
             text = update.text
         return text
 
-    async def transcribe_stream(self, audio: AsyncIterator[bytes], mime: str, hint: str | None = None) -> AsyncIterator[STTUpdate]:
+    async def transcribe_stream(self, audio: AsyncIterator[bytes], mime: str, hint: str | None = None, fmt: str | None = None) -> AsyncIterator[STTUpdate]:
+        global _named_formats
+        fmt = fmt or audio_format(mime)
         async with self.connect(URL, {"Authorization": f"Bearer {self.api_key}"}, "soniox stt") as ws:
-            await ws.send(json.dumps(self.start_request(hint)))
+            await ws.send(json.dumps(self.start_request(hint, fmt)))
             async with sending(ws, audio, end=FINALIZE):
                 final = ""  # final tokens, accumulated (each arrives once)
                 async for raw in ws:
                     msg = json.loads(raw)
                     if msg.get("error_code"):
+                        if fmt != "auto" and not final:  # a named format refused: detection from now on (this utterance is retried whole)
+                            _named_formats = False
+                            print(f"[ai] soniox refused audio_format={fmt} ({msg.get('error_message', '')}): back to auto", flush=True)
                         raise provider_error(
                             "soniox stt", msg["error_code"], f"{msg.get('error_type', '')}: {msg.get('error_message', '')}"
                         )

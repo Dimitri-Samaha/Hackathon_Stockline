@@ -13,6 +13,8 @@ lost. cancel() (barge-in, client gone) closes the provider stream.
 """
 
 import asyncio
+import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 
@@ -22,6 +24,11 @@ from app.clients.base import STTUpdate
 from .vocabulary import stt_hint
 
 FINAL_TIMEOUT_S = 5.0  # after audio_end, how long to wait for the live stream's final words before the fallback
+# Measured on the real provider: the « final » words came 1,5 s after the end of speech, three quarters of the delay before
+# the agent's first sound. What the stream has shown by then is what was said. So: wait this long for the final words, then,
+# once the shown text has stopped changing, answer on it. STT_FINAL_WAIT_MS=0 waits for the provider's final as before.
+FINAL_WAIT_S = float(os.environ.get("STT_FINAL_WAIT_MS", "0")) / 1000
+SETTLED_S, FINAL_WAIT_MAX_S = 0.25, 1.2  # « stopped changing » = no new word for 250 ms; never wait more than 1,2 s this way
 
 
 class Utterance:
@@ -29,6 +36,7 @@ class Utterance:
         self.stt, self.mime, self.hint, self.on_partial = stt, mime, hint, on_partial
         self.frames: list[bytes] = []
         self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()  # frames for the live stream, None = end of audio
+        self.heard, self.heard_at = "", 0.0  # the latest text the live stream showed (final + provisional words), and when
         self.live = asyncio.create_task(self._listen()) if stt.streams else None
 
     def feed(self, frame: bytes) -> None:
@@ -40,6 +48,18 @@ class Utterance:
         self.queue.put_nowait(None)
         if self.live:
             try:
+                if FINAL_WAIT_S > 0:
+                    t0, wait = time.monotonic(), FINAL_WAIT_S
+                    while not self.live.done():
+                        await asyncio.wait({self.live}, timeout=wait)
+                        waited = time.monotonic() - t0
+                        settled = time.monotonic() - self.heard_at >= SETTLED_S
+                        if self.live.done() or not self.heard:
+                            break  # the final words are there; or nothing was heard yet: wait for the provider as before
+                        if settled or waited >= FINAL_WAIT_MAX_S:
+                            self.live.cancel()  # closes the provider's socket
+                            return self.heard
+                        wait = 0.1
                 return await asyncio.wait_for(self.live, FINAL_TIMEOUT_S)  # on timeout the stream is cancelled
             except Exception as e:
                 print(f"[ai] live STT failed ({type(e).__name__}: {e}): transcribing the whole recording", flush=True)
@@ -68,5 +88,6 @@ class Utterance:
                     return update.text
                 if update.text != shown:
                     shown = update.text
+                    self.heard, self.heard_at = update.text, time.monotonic()
                     await self.on_partial(update)
         return shown or ""

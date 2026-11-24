@@ -385,3 +385,26 @@ compte comme premier son) ; premier mot du modèle à 1 958 ms en médiane, 4 78
 - **Vu pendant le rejeu** : deux fois, la file d'appels était vide juste après la remise à zéro (sans doute un autre test qui
   remettait les données à zéro au même moment sur le même kit ; non confirmé). Relancé seul, le rejeu passe.
 - **Pas vérifié** : les dix n'ont pas été rejoués ensemble après la correction du scénario 2 ; `make replay` depuis WSL ; le micro.
+
+## Lenteur en appel parlé : où part le temps (24/11, 13 h 40)
+
+Mesuré en envoyant de la vraie parole (synthèse, MP3) sur `/voice`, comme le micro de la page, deux à trois phrases par essai.
+
+- **Les trois quarts du délai sont la transcription.** Entre la fin de la parole et le texte définitif : 1 541 ms. Le modèle et
+  la voix ajoutent ensuite 500 à 600 ms (premier son à 2 075 ms). En texte tapé, le premier son arrive en 477 à 1 200 ms.
+- **Essayé et retiré par défaut : répondre sur le texte provisoire** quand le texte définitif tarde plus de 500 ms. La
+  transcription tombe à 500 ms, mais sur la phrase d'essai les deux derniers mots manquaient (« … 6 faisans prêts » sans
+  « à cuire ») : sur une quantité, c'est une erreur de commande. Le réglage existe (`STT_FINAL_WAIT_MS`), il reste à 0.
+- **Gardé : dire le format audio au fournisseur de transcription** au lieu de le lui laisser deviner (`audio_format` = `webm`,
+  `mp3`… d'après le type envoyé par la page ; retour automatique à la détection s'il en refuse un). Deux phrases : 1 345 et
+  1 202 ms, texte complet. Gain de 200 à 300 ms sur trois mesures : à prendre comme un ordre de grandeur. Vérifié aussi
+  en WebM, le format du micro de la page (parole rejouée dans le navigateur, enregistrée et envoyée en temps réel par trames de
+  200 ms) : accepté, texte juste, 1 202 ms. Pas essayé avec un vrai micro.
+- **Ce qui réglerait vraiment la transcription** : envoyer du son brut (PCM) depuis la page au lieu d'un fichier compressé.
+  Pas fait : il faut changer la capture du micro, trop risqué à vingt minutes du gel.
+- **L'agent qui parle n'attend jamais le conseiller** : vérifié dans le code, le conseiller tourne en tâche de fond et un tour
+  ne lit que les conseils déjà arrivés. Ce qui pouvait gêner : les deux partageaient le même client et le même modèle, et le
+  conseiller réfléchissait avant de répondre. Il a maintenant son propre client, sans réflexion préalable
+  (`COACH_LLM_THINKING`) : ses conseils arrivent 1,4 à 1,6 s après la fin du tour (0,6 s quand il n'a rien à ajouter), sur un
+  appel de trois tours. Pas de mesure d'avant pour comparer, et la qualité des conseils sans réflexion n'a pas été relue.
+

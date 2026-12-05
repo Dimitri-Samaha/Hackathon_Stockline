@@ -1,217 +1,167 @@
-# Voice ERP kit
+# Le Régulateur
 
-A small but complete ERP for a food wholesaler, an AI service that reads and writes it through tools, and a
-push-to-talk voice harness. Built for the Stockline voice hackathon: make the voice agent **smart, fast and natural**.
+**A voice agent that resolves stock shortages by phone before the trucks leave: it negotiates with the supplier,
+allocates scarce stock across clients with an explainable rule, then calls each affected client. Every decision is
+written back to the ERP.**
 
-**Install and run: [SETUP.md](SETUP.md)** (French, step by step: Mac, Windows/WSL, Linux, without Docker,
-troubleshooting). **The challenge: [BRIEF.md](BRIEF.md)** (French). How the food wholesale trade works:
-[METIER.md](METIER.md). How the ERP works (pages, business rules, API): [ERP.md](ERP.md). How everything works under the
-hood and how to extend it: [TECH.md](TECH.md) (French). Using a coding agent? Point it at [AGENTS.md](AGENTS.md). This
-README covers the architecture, the configuration and how to extend the kit.
+Built in 24 hours by Team 13 at the Stockline voice-AI hackathon (23–24 November 2026), on top of an ERP and voice
+harness provided by the organisers. The company and its three years of data are synthetic.
 
-### Quelle doc lire ?
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![pandas](https://img.shields.io/badge/pandas-150458?logo=pandas&logoColor=white)
+![React](https://img.shields.io/badge/React-TypeScript-61DAFB?logo=react&logoColor=black)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
 
-| Doc | À lire quand… |
-|---|---|
-| [GLOSSAIRE.md](GLOSSAIRE.md) | un mot technique vous échappe (Docker, port, token, STT, WebSocket…) |
-| [FAQ.md](FAQ.md) | vous avez une question pratique : où coder, comment tester, clés, coûts, livrables |
-| [SETUP.md](SETUP.md) | vous installez et lancez le kit, ou quelque chose ne démarre pas |
-| [BRIEF.md](BRIEF.md) | vous voulez savoir ce qu'on attend de vous : le défi, les livrables, le jury |
-| [METIER.md](METIER.md) | vous ne connaissez pas le métier de grossiste alimentaire ou son vocabulaire |
-| [ERP.md](ERP.md) | vous cherchez ce que fait l'ERP : pages, cycles de vie, règles métier, aide-mémoire de l'API |
-| [TECH.md](TECH.md) | vous codez : comment marchent l'ERP, le service IA, les outils `@tool`, la voix et le web, et comment les étendre |
-| [GUIDE-VOIX.md](GUIDE-VOIX.md) | vous voulez un agent vocal plus rapide et plus naturel : métriques, mesures du kit, techniques et où les brancher |
-| [GUIDE-AGENTS.md](GUIDE-AGENTS.md) | vous découvrez les agents LLM, ou voulez rendre le vôtre plus smart, rapide et moins cher : concepts, où ils vivent dans le kit, conseils |
-| [AGENTS.md](AGENTS.md) | vous donnez le projet à un agent de code (Claude Code, Cursor, Codex…) |
-| [DESIGN.md](DESIGN.md) | vous modifiez l'interface web |
+## Results at a glance
 
-Everything runs offline out of the box: with the `mock` providers the LLM, speech-to-text and text-to-speech are
-deterministic fakes that still call the real ERP. Add your keys when you are ready.
-
-| Part | Path | Stack | Port |
+| What | Before | After | How it was measured |
 |---|---|---|---|
-| ERP backend | `apps/backend` | Python 3.12 · FastAPI · SQLite | 4000 |
-| AI service (LLM / STT / TTS, agent, chat, voice) | `apps/ai` | Python 3.12 · FastAPI · httpx | 4100 |
-| Web app | `apps/web` | React · Vite · Tailwind (TypeScript) | 5173 |
-| Your company's data (seed, context docs) | `./data` (from your team zip, `DATA_DIR`) | JSON + Markdown | — |
+| Voice latency, end of speech → first audio | 6.7 s (kit baseline) | **1.42 s median, 2.51 s worst** | 20 turns over 10 replayed scenarios, server-side timing, typed input |
+| Shortage days flagged at supplier-order time | 1 % (orders already entered) | **74 % recall** (94 % on the top product) | Rolling-origin backtest over 3 years, 357 shortage days |
+| Scripted call scenarios passing end to end | 8 / 10 on first run | **10 / 10** | `make replay`: each scenario replayed on fresh data, ERP state asserted afterwards |
+| Prompt size per call turn | ≈ 27 000 tokens, 16 tools | **≈ 1 500 tokens, 4 tools** | Call-specific prompt built from a precomputed call brief |
 
-In short: `make setup` the first time (Docker), `make up` / `make down` afterwards, `make local` / `make dev` without
-Docker, `make restart` after editing `.env`, `make reset` to reload the ERP data, `make help` for every command.
-Code changes reload live in both modes (uvicorn `--reload`, Vite HMR).
+## The problem, from the data
 
----
+A game wholesaler logs shortage complaints around 05:00. Trucks leave at 05:30–07:00, and the phone desk opens at
+07:00, so nobody calls before the goods are gone.
 
-## Configuration: one `.env`
+- 143 shortage complaints in 3 years, 141 of which needed a call before departure.
+- On the demo morning: 97.5 kg of venison ordered, 0.4 kg in stock, 50 kg confirmed for tomorrow (≈ €3,100 at list price).
+- 36 of 86 clients refuse any substitution and 40 accept one only if warned: a wrong call costs a client.
+- Short deliveries are driven by supplier lead time, not supplier reliability (< 1 % of supplier lines arrive incomplete):
 
-All three services read the single `.env` at the repo root (your team zip ships it; otherwise `make setup` copies
-`.env.example`). Real environment variables win over the file. After a change: `make restart` (Docker) or restart
-`make dev` (local). `GET localhost:4100/health` shows which providers are active. Never commit `.env` (it is git-ignored).
+| Supplier lead time | Order lines | Lines delivered short | Value not delivered (3 yrs) |
+|---|---|---|---|
+| D+1 | 16,140 | 0.12 % | €6k |
+| D+2 | 27,313 | 1.53 % | €158k |
+| D+3 | 1,776 | 19.1 % | €204k |
 
-| Variable | Meaning |
-|---|---|
-| `DATA_DIR` | your company's data, relative to the repo root (`./data` in your team zip) |
-| `WEB_PORT`, `API_PORT`, `AI_PORT` | ports on your machine (5173 / 4000 / 4100) |
-| `ERP_API_URL` | where the AI service reaches the ERP in local mode (`http://localhost:4000`; Docker sets it itself) |
-| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` | `openai` · `anthropic` · `gemini` · `openai-compatible` (Groq, Mistral, OpenRouter, Ollama… via `LLM_BASE_URL`) · `mock` |
-| `LLM_EFFORT` | Anthropic only: `low` (default, fastest) · `medium` · `high` |
-| `STT_PROVIDER`, `STT_API_KEY`, `STT_MODEL`, `STT_LANGUAGE` | `soniox` · `deepgram` · `gradium` · `openai` · `mock` |
-| `TTS_PROVIDER`, `TTS_API_KEY`, `TTS_MODEL`, `TTS_VOICE`, `TTS_LANGUAGE` | `elevenlabs` · `gradium` · `openai` · `mock` (the browser speaks the text) |
-| `JEV_API_KEY`, `JEV_BASE_URL`, `JEV_MODEL` | optional Jev decision model (TypeSafe AI, `jev-latest`), used **next to** the LLM, not instead of it: choice / score / yes-no with probabilities. The default agent does not call it — see [apps/ai/README.md](apps/ai/README.md#jev-decision-model) |
-| `AGENT_MAX_STEPS` | max model ↔ tool round-trips per turn (8) |
-| `MOCK_STT_TEXT` | what the mock STT "hears", whatever you say (default "Bonjour, il vous reste du bar ?") |
+## Design principle: the model talks, code decides
 
-An empty `*_MODEL` / `TTS_VOICE` picks the provider's default; the defaults are listed in
-[apps/ai/README.md](apps/ai/README.md#environment). Your team `.env` lists every key your team received as comments at
-the bottom: to switch provider, set `*_PROVIDER` and paste the matching key into `*_API_KEY`
-([SETUP.md](SETUP.md#changer-de-modèle-ou-de-voix)).
+The language model is never trusted with a number, a price or an allocation. It holds the conversation; deterministic
+code computes every decision and validates every write.
 
----
-
-## Architecture
-
-```
-                 HTTP /api/*  (x-actor: user)                   ┌─────────────────────────────────┐
-   ┌──────────┐ ──────────────────────────────────────────────▶ │ apps/backend  :4000  FastAPI    │
-   │ apps/web │ ◀──────────── SSE /api/events/stream ────────── │ routers → services → crud       │
-   │  :5173   │                                                 │ SQLite + data pack              │
-   │  React   │   POST /ai/chat (SSE) · /ai/command · WS /ai/voice └─────────────────────────────────┘
-   │          │ ─────────────────────────────┐                                ▲
-   └──────────┘                              ▼                                │ tools = HTTP /api/*
-                                  ┌─────────────────────────────────┐         │ (x-actor: ai_chat | voice_agent)
-                                  │ apps/ai  :4100  FastAPI         │ ────────┘
-                                  │ STT → agent loop → TTS          │
-                                  │ LLM ⇄ @tool functions           │ ──▶ LLM / STT / TTS providers (or mocks)
-                                  └─────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph Backend["ERP backend (FastAPI · SQLite)"]
+        F["Forecast<br/>demand + stock projection"] --> E["Allocation engine<br/>score, rank, reason"]
+        E --> B["Call brief<br/>allowed options, limits"]
+        V["Guardrails<br/>reject any write not in the brief"]
+    end
+    subgraph AI["AI service"]
+        S["Streaming STT"] --> L["LLM turn<br/>short prompt, 4 tools"] --> T["TTS<br/>numbers spelled by code"]
+    end
+    B --> L
+    L -- "tool call" --> V
+    V -- "orders, POs, complaints" --> ERP[("ERP state")]
+    ERP --> E
 ```
 
-- The web app reaches both services through the Vite proxy (`/api` → backend, `/ai` → AI service).
-- The AI service is just another ERP client: every tool is an HTTP call to the backend, so business rules live in one place.
-- **The Python Pydantic schemas are the contract.** FastAPI publishes them at `/openapi.json`; `make types` generates
-  the frontend's TypeScript types from them (`packages/shared/src/generated/`). Change a schema → `make types`.
+- **Allocation engine** ([`shortages.py`](apps/backend/app/services/shortages.py)). Each affected client gets a score
+  (+3 refuses substitutes, +2 key account, +1 fine dining, −1 account under watch), ties broken by delivery date;
+  already-promised backorders go first. Supply is allocated hour by hour: an arrival only counts for a truck if it is
+  on the dock one hour before departure. Every rank carries a readable reason, e.g. *"Priority 3 of 5 (key account
+  +2, account under watch −1): receives its 21.5 kg tomorrow."* When a supplier confirms a new quantity mid-call,
+  the whole table is recomputed and calls that are no longer needed are cancelled.
+- **Call brief.** The backend precomputes what each call is allowed to offer (backorder, partial, substitute, remove),
+  the price ceiling, and who to ask for. The agent speaks from it instead of searching the ERP.
+- **Guardrails in code, not in the prompt.** An option not in the brief returns `400 option_not_offered`; quantities above
+  the allocation, discounts and unconfirmed stock are refused server-side. Writes by the agent land as *to validate*:
+  a human approves them in one click.
 
-### Backend (`apps/backend/app`)
+## Forecasting: seeing the shortage two days earlier
 
-| Folder | Role |
+The buyer places supplier orders at 06:00, two or three days ahead, before any client order for that day exists.
+[`forecast.py`](apps/backend/app/services/forecast.py) projects stock day by day so the buyer can act at that moment.
+
+- **Demand model.** Per client × product × weekday: mean of the last 6 same weekdays, zeros included. An order already
+  entered replaces that client's forecast. Deliberately simple, so it can be audited line by line.
+- **Stock projection.** FEFO lots with expiry dates, confirmed arrivals at their announced hour, known and forecast
+  demand, truck by truck.
+- **Backtest** ([`prevision_backtest.py`](scripts/prevision_backtest.py), pandas). At each supplier-order time over three
+  years, would the alert have flagged the shortage on delivery day? No look-ahead: only data available at 06:00 on
+  that day is used.
+
+| Scope | Shortage days | Recall, forecast | Recall, entered orders only | Precision |
+|---|---|---|---|---|
+| All products (> 200 lines) | 357 | 74 % | 1 % | 23 % |
+| D+2 and D+3 suppliers | 345 | 76 % | 1 % | 29 % |
+| Venison steak | 127 | 94 % | 2 % | 46 % |
+| Bresse chicken | 129 | 78 % | 0 % | 36 % |
+
+**Limitations.** One alert in four is followed by a real shortage. That trade-off is acceptable here because a false
+alarm costs a phone call while a miss costs an incomplete truck, but it was not optimised. In December the 6-week
+mean underestimates demand by about half and needs a seasonal coefficient. The data is generated, so the method
+matters more than the 74 %.
+
+## Latency engineering
+
+Measured on every change, with per-turn timings for STT, first LLM token, first TTS byte and audio played.
+
+| Change | First audio (perceived) |
 |---|---|
-| `routers/` | thin FastAPI routers, one per resource (clients, orders, stock, pricing, context…) |
-| `services/` | business rules: order lifecycle, FEFO stock reservation, price resolution, credit limits, invoicing, receivables, search |
-| `crud/` | generic CRUD over the tables |
-| `schemas/` | Pydantic models (camelCase JSON) = the API contract |
-| `core/` | config, database, data pack loader, activity log (SSE) |
-| `dependencies.py` | shared dependencies (the `x-actor` of each request…) |
+| Kit baseline: general prompt, 16 tools | 6.7 s |
+| Call-specific prompt (27k → 1.5k tokens) and 4 call tools | 2.2 s |
+| Small fast model for call turns, large model kept for chat | 1.2 s (turn without tool) |
+| Filler phrase spoken as soon as the model starts a tool call, not when it ends | 0.9–1.2 s (turn with tool) |
+| Composite tools (search + stock + client price + add in one call) | 12 s / 5 calls → 1.3 s / 1 call |
 
-### AI service (`apps/ai/app`)
+With real speech, three quarters of the remaining delay is transcription (≈ 1.5 s). Responding on the partial
+transcript cut that to 0.5 s but dropped the last words of a sentence, which on a quantity is an order error: the
+option exists (`STT_FINAL_WAIT_MS`) and is off by default. Speech-to-speech models were tried and dropped because they
+lose control over the numbers spoken and the ERP writes. Full log with dated measurements: [DECISIONS.md](DECISIONS.md).
 
-| Folder | Role |
-|---|---|
-| `clients/` | abstract `LLMClient`, `STTClient`, `TTSClient` + one file per provider + `factory.py` (from `.env`) |
-| `agent/` | `loop.py` (the agent loop) and `prompts.py` (rules per mode + company context + business date) |
-| `tools/` | the functions the model can call, declared with `@tool` |
-| `routers/` | `/chat`, `/command`, `/voice` (WebSocket), `/stt`, `/tts`, `/health`, `/tools` |
-| `services/` | `voice_session.py` (push-to-talk, barge-in, sentence-by-sentence TTS, timings), `command.py` |
-| `schemas/` | the wire contract (chat events, voice messages) |
+## Evaluation
 
-Details, protocols and the agent loop: [`apps/ai/README.md`](apps/ai/README.md).
-
----
-
-## The agent
-
-One turn = **system prompt + conversation → model → (tools in parallel → model)* → answer**, streamed as events
-(`text`, `tool_call`, `tool_result`, `done`). Three modes share it:
-
-| Mode | Where | Style |
+| Suite | What it checks | Command |
 |---|---|---|
-| `chat` | Assistant panel (⌘J) | short markdown answers |
-| `voice` | **Voix** page, `WS /voice` | 1–2 spoken sentences, numbers said out loud |
-| `command` | ⌥Space anywhere | acts immediately, one-line answer, can open a page |
+| Call replay | 10 outbound scenarios (supplier price above ceiling, client refusing substitutes, wrong person on the line, mind changed twice…) replayed over the real `/voice` WebSocket on fresh data; asserts call status, ERP writes, and phrases the agent must or must never say | `make replay` |
+| Inbound orders replay | 10 client-initiated order calls | `make replay-commande` |
+| Allocation end to end | 19 checks on the shortage engine and call queue | `make smoke` |
+| Forecast end to end | 28 checks, including arrival-hour edge cases | `make smoke-prevision` |
+| Unit tests | Spoken numbers, voice session, call tools, coach | `make test` |
 
-### Add a tool
+## What is ours and what came with the kit
 
-Write an async function with `@tool` in `apps/ai/app/tools/` — the signature becomes the JSON schema, the docstring
-the description the model reads:
+The organisers provided the ERP (clients, orders, stock, pricing), the agent loop and provider adapters, the push-to-talk
+voice harness and the web shell ([KIT.md](KIT.md)). The team added about 14,000 lines across 116 files, including:
 
-```python
-@tool
-async def list_overdue_invoices(ctx: ToolContext, client_id: str = Field(description="ex. cli_0012")) -> list[dict]:
-    """Factures en retard d'un client. Use when the caller asks what they owe or why they are blocked."""
-    invoices = await ctx.erp.get("/api/invoices", {"clientId": client_id, "status": "overdue"})
-    return [{"number": i["number"], "balance": i["balance"], "daysOverdue": i["daysOverdue"]} for i in invoices]
+| Area | Files |
+|---|---|
+| Shortage engine, call queue, call briefs | `apps/backend/app/services/shortages.py`, `call_sheets.py`, `routers/shortages.py` |
+| Forecast and backtest | `apps/backend/app/services/forecast.py`, `scripts/prevision_backtest.py` |
+| Inbound order desk with stock checks | `apps/backend/app/services/intake.py`, `apps/ai/app/tools/intake.py` |
+| Call agent: prompts, tools, spoken numbers | `apps/ai/app/agent/call_prompt.py`, `voice.py`, `spoken.py`, `apps/ai/app/tools/calls.py` |
+| Live coach and post-call summary | `apps/ai/app/services/coach.py`, `fiche_analyst.py`, `apps/backend/app/services/fiches.py` |
+| Replay harness and tests | `apps/ai/app/replay.py`, `replay_commande.py`, `apps/ai/tests/`, `apps/backend/tests/` |
+| Web pages | `apps/web/src/pages/shortages/`, `forecast/`, `call-sheets/`, `features/regulateur/`, `features/fiche/` |
+
+## Run it
+
+Requires Docker (on Windows, inside WSL). The company dataset (`data/seed/`) and API keys (`.env`) are not in the repo:
+they were distributed to each team.
+
+```bash
+make setup     # build and start ERP (:4000), AI service (:4100), web (:5173)
+make demo      # reset data and build the call queue
+make replay    # run the 10 call scenarios
 ```
 
-Then import it in `apps/ai/app/tools/__init__.py`. Return small JSON (the model re-reads it every step) and raise on
-errors: the loop turns exceptions into `{"error": …}` so the model can explain or retry. If the ERP lacks an
-endpoint, add the rule in `apps/backend/app/services/` and the route in `apps/backend/app/routers/`.
+Without keys, all providers fall back to deterministic mocks that still call the real ERP. Step-by-step install, in
+French: [SETUP.md](SETUP.md).
 
-### Add a provider
+## Documentation
 
-Subclass `LLMClient` / `STTClient` / `TTSClient` from `apps/ai/app/clients/base.py`, then add one line to
-`clients/factory.py`. The existing adapters are plain `httpx` calls — read `openai.py` to see streaming end to end.
+Project documents are in French.
 
----
-
-## The data pack
-
-Your team zip ships **your company** in `./data` (`DATA_DIR=./data`): one of 24 fictional food wholesalers
-(fish, fruit & veg, meat, dairy, drinks, frozen…), each with ~100 clients, its suppliers and products and 3 years of
-history. Every team has a different one.
-
-- `data/seed/*.json`: the ERP data (clients, products, lots, orders, invoices, payments, routes, events, prices, context).
-- `data/context/*.md`: company knowledge (playbooks, glossary, pricing, delivery zones) — put whole into the system
-  prompt and re-read every turn, so you can edit it live. `data/context/clients/` and `data/context/suppliers/`: persona sheets.
-
-The data is anchored on a fixed business day, `meta.today` (`GET /api/meta`): new records are stamped on that day and
-the web app shows relative times on that clock, whatever your real date is.
-
-### Context table
-
-Every piece of business knowledge is also a row of the **context table**, attached to an entity:
-`{ id, entityType: company|client|supplier|product|category, entityId, kind, title, body (markdown), tags, source }`.
-`kind`: policy · procedure · preference · fact · relationship · pricing · logistics · risk. `source`: seed · user ·
-ai_chat · voice_agent.
-
-- **API**: `GET /api/context?entityType=&entityId=&kind=&q=`, `GET /api/context/for?entityType=client&id=cli_0001`
-  (its entries + related ones), `POST/PATCH/DELETE /api/context…`.
-- **Agent tools**: `get_context`, `search_context`, `save_context` (remember a fact learned during a call).
-- **Web**: **Contexte** page, a "Ce que l'agent sait" block on client and supplier pages, a Contexte tab on each.
-
----
-
-## Voice
-
-- **Voix** page (`/voice`): hold **Space** to talk as the caller, release to send (or type). Shows the transcript,
-  streamed answer, tool calls, per-turn timings (STT, first LLM token, first audio byte, total) and the ERP changes live.
-  Talking while the agent speaks interrupts it.
-- **⌥Space** anywhere: one-shot voice command ("crée une commande pour l'Écume, 5 kilos de bar").
-- **Live transcription**: the audio is streamed to the STT while the key is down (Soniox, Deepgram; the mock simulates it),
-  so the caller's words appear as they are spoken (grey italic = provisional) and the final text is ready right after the
-  release. Client / product names from the ERP are sent as STT vocabulary. See TECH.md « Transcription en direct ».
-- Protocol: `WS /voice` and `WS /voice/command` (proxied as `/ai/voice…`), documented in `apps/ai/README.md`. Script it with `{type:"text"}` turns.
-
-## Activity stream
-
-Every ERP write logs an event with its actor from the `x-actor` header (`user` · `ai_chat` · `voice_agent`).
-`GET /api/events`, live at `GET /api/events/stream` (SSE). The **Activité** page shows them; rows the agent touches
-flash violet in every open page — so the ERP visibly updates during a call.
-
----
-
-## Where to start
-
-- **Fast**: streaming STT with partial transcripts, start the LLM before the caller finishes, speak the first sentence
-  while the rest is generated, parallel and speculative tool calls, a fast model for easy turns.
-- **Smart**: load the caller's context at call start (client entries, usual basket, open issues), retrieval or a graph
-  over the context table, composite tools, a dialogue state for orders, deterministic code for quantities and dates.
-- **Natural**: short turns, barge-in, fillers while tools run, reading back orders, French numbers and units, noise.
-
-## Troubleshooting
-
-Install and run problems (Docker, ports, WSL, mic, keys): [SETUP.md](SETUP.md#en-cas-de-problème). While coding:
-
-| Symptom | Fix |
+| Document | Content |
 |---|---|
-| New dependency not found | `make rebuild` (Docker) or `uv sync` / `pnpm install` (local) |
-| Frontend type errors after a schema change | `make types` |
-| A provider error in the voice UI | it reads `<provider> HTTP <status>: …` with a hint (bad key, quota, audio format); `make logs` shows the rest |
-
-Design system of the web app: [`DESIGN.md`](DESIGN.md).
+| [DECISIONS.md](DECISIONS.md) | Every technical choice with its measurement, including what was tried and abandoned |
+| [REGULATEUR-API.md](REGULATEUR-API.md) | Allocation rule, call lifecycle, API contracts |
+| [PREVISION.md](PREVISION.md) | Forecast method, backtest, limits |
+| [COMMANDE.md](COMMANDE.md) | Inbound order desk |
+| [FICHES.md](FICHES.md) | Post-call summaries |
+| [DEMO.md](DEMO.md) | 4-minute live demo script |
+| [KIT.md](KIT.md) | The organisers' kit: architecture, configuration, how to add a tool |

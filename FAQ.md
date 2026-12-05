@@ -43,7 +43,7 @@ commande vocale.
 
 **Que fait le kit, en une phrase ?**
 Un ERP de grossiste (port 4000), un service IA qui le pilote avec des outils (port 4100) et une interface web (port
-5173) avec un chat, une page Voix et une commande vocale. Plan détaillé : [README.md](README.md) et [TECH.md](TECH.md).
+5173) avec un chat, une page Voix et une commande vocale. Plan détaillé : [KIT.md](KIT.md) et [TECH.md](TECH.md).
 
 **Quel document lire en premier ?**
 [BRIEF.md](BRIEF.md) (le défi), puis [METIER.md](METIER.md) si vous ne connaissez pas le métier. Ensuite

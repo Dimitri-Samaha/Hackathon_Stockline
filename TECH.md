@@ -5,7 +5,7 @@ route cité ici existe dans le code ; les références `fichier:ligne` pointent 
 
 Ce que ce guide ne répète pas : l'installation ([SETUP.md](SETUP.md)), le défi ([BRIEF.md](BRIEF.md)), le métier
 ([METIER.md](METIER.md)), le fonctionnement fonctionnel de l'ERP, ses pages et ses règles ([ERP.md](ERP.md)), la
-configuration résumée ([README.md](README.md)), les règles pour agents de code ([AGENTS.md](AGENTS.md)), le design
+configuration résumée ([KIT.md](KIT.md)), les règles pour agents de code ([AGENTS.md](AGENTS.md)), le design
 system ([DESIGN.md](DESIGN.md)), le résumé du service IA ([apps/ai/README.md](apps/ai/README.md)).
 
 ## Sommaire

@@ -11,7 +11,7 @@ Les autres docs, à ne pas confondre :
 | [BRIEF.md](BRIEF.md) | le défi, les livrables, le jury |
 | [METIER.md](METIER.md) | le métier de grossiste alimentaire et son vocabulaire |
 | [SETUP.md](SETUP.md) | installation pas à pas |
-| [README.md](README.md) | architecture, configuration, commandes |
+| [KIT.md](KIT.md) | architecture, configuration, commandes |
 | [AGENTS.md](AGENTS.md) | règles pour les agents de code |
 | [apps/ai/README.md](apps/ai/README.md) | boucle agent, outils, fournisseurs LLM/STT/TTS, protocole WebSocket voix |
 

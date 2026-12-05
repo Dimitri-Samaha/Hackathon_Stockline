@@ -15,7 +15,7 @@ to build the best voice agent on top of it (smart, fast, natural).
 | [BRIEF.md](BRIEF.md) | the challenge, deliverables, judging |
 | [METIER.md](METIER.md) | how food wholesale works, its vocabulary, and how each concept maps to the ERP |
 | [ERP.md](ERP.md) | the ERP itself: pages, lifecycles, business rules (pricing, stock, credit), data model, agent tools, API cheat-sheet |
-| [README.md](README.md) | architecture, configuration (`.env`), how to add a tool or a provider |
+| [KIT.md](KIT.md) | architecture, configuration (`.env`), how to add a tool or a provider |
 | [TECH.md](TECH.md) | the detailed technical guide (French): request flows, backend layering, every endpoint, agent loop, `@tool` internals, frontend data flow, known pitfalls, worked extension examples |
 | [GUIDE-AGENTS.md](GUIDE-AGENTS.md) | the teaching guide (French): agent concepts (loop, harness, tools, context, prompt caching, models, Jev, evaluation, pitfalls) mapped to the kit's code |
 | [apps/ai/README.md](apps/ai/README.md) | the agent loop, tools, providers, the voice WebSocket protocol |

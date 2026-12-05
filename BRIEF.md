@@ -2,7 +2,7 @@
 
 24 heures pour construire un agent vocal qui fait un vrai travail dans l'ERP d'un grossiste alimentaire.
 Ce brief explique le contexte, ce qu'on vous donne, ce qu'on attend et comment vous y prendre.
-L'installation est dans [SETUP.md](SETUP.md), le détail technique du kit dans le [README](README.md).
+L'installation est dans [SETUP.md](SETUP.md), le détail technique du kit dans le [KIT.md](KIT.md).
 Un mot inconnu ? [GLOSSAIRE.md](GLOSSAIRE.md) · Une question ? [FAQ.md](FAQ.md)
 
 ---
@@ -171,4 +171,4 @@ naturel, et où les brancher) : [GUIDE-VOIX.md](GUIDE-VOIX.md).
 - Les clés ont un plafond. Développez avec les mocks, testez avec les vraies clés.
 - Bloqués plus de 20 minutes ? Venez voir l'équipe Stockline. On est là pour ça.
 - Installation et problèmes courants : [SETUP.md](SETUP.md). Architecture, configuration, ajouter un outil ou un
-  fournisseur de modèle : [README](README.md).
+  fournisseur de modèle : [KIT.md](KIT.md).

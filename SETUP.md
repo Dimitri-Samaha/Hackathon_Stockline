@@ -146,7 +146,7 @@ LLM_API_KEY=<la valeur de la ligne # ANTHROPIC_KEY=…>
 Jev n'est pas un LLM : il répond vite à des questions fermées (choix, score, oui/non) et s'utilise **à côté** du
 LLM. L'agent de base ne s'en sert pas : c'est à vous de le brancher (voir
 [apps/ai/README.md](apps/ai/README.md#jev-decision-model)). Modèles et voix par défaut, et le détail de chaque
-variable : [README, Configuration](README.md#configuration-one-env).
+variable : [KIT.md, Configuration](KIT.md#configuration-one-env).
 
 ---
 
@@ -194,14 +194,14 @@ voice-erp-kit/
 
 Le chemin d'un appel : l'interface envoie le son au service IA → transcription (STT) → l'agent (LLM) appelle des
 outils → chaque outil est un appel HTTP à l'ERP → la réponse est lue à voix haute (TTS) et l'ERP se met à jour à
-l'écran. Les règles métier ne vivent que dans l'ERP. Schéma : [README, Architecture](README.md#architecture) ; détails
+l'écran. Les règles métier ne vivent que dans l'ERP. Schéma : [KIT.md, Architecture](KIT.md#architecture) ; détails
 et exemples pour étendre le kit : [TECH.md](TECH.md).
 
 | Vous voulez… | Regardez |
 |---|---|
 | que l'agent réponde plus vite | `apps/ai/app/services/voice_session.py`, `apps/ai/app/clients/`, `agent/loop.py` |
 | qu'il en sache plus sur le client | `agent/prompts.py`, `tools/context.py`, `data/context/` |
-| lui donner une nouvelle action dans l'ERP | une route dans `apps/backend/app/routers/` + un outil dans `apps/ai/app/tools/` ([README, Add a tool](README.md#add-a-tool)) |
+| lui donner une nouvelle action dans l'ERP | une route dans `apps/backend/app/routers/` + un outil dans `apps/ai/app/tools/` ([KIT.md, Add a tool](KIT.md#add-a-tool)) |
 | changer l'interface | `apps/web/src/pages/`, composants de `apps/web/src/ui/` ([DESIGN.md](DESIGN.md)) |
 
 ### Les commandes utiles

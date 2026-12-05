@@ -45,18 +45,18 @@ code computes every decision and validates every write.
 
 ```mermaid
 flowchart LR
-    subgraph Backend["ERP backend (FastAPI · SQLite)"]
-        F["Forecast<br/>demand + stock projection"] --> E["Allocation engine<br/>score, rank, reason"]
-        E --> B["Call brief<br/>allowed options, limits"]
-        V["Guardrails<br/>reject any write not in the brief"]
+    subgraph backend [ERP backend - FastAPI, SQLite]
+        fc[Forecast: demand and stock projection] --> alloc[Allocation engine: score, rank, reason]
+        alloc --> brief[Call brief: allowed options and limits]
+        guard[Guardrails: reject any write not in the brief]
     end
-    subgraph AI["AI service"]
-        S["Streaming STT"] --> L["LLM turn<br/>short prompt, 4 tools"] --> T["TTS<br/>numbers spelled by code"]
+    subgraph ai [AI service]
+        stt[Streaming STT] --> llm[LLM turn: short prompt, 4 tools] --> tts[TTS: numbers spelled by code]
     end
-    B --> L
-    L -- "tool call" --> V
-    V -- "orders, POs, complaints" --> ERP[("ERP state")]
-    ERP --> E
+    brief --> llm
+    llm -->|tool call| guard
+    guard -->|orders, POs, complaints| db[(ERP state)]
+    db --> alloc
 ```
 
 - **Allocation engine** ([`shortages.py`](apps/backend/app/services/shortages.py)). Each affected client gets a score

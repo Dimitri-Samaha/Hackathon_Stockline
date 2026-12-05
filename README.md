@@ -4,7 +4,7 @@
 allocates scarce stock across clients with an explainable rule, then calls each affected client. Every decision is
 written back to the ERP.**
 
-Built in 24 hours by Team 13 at the Stockline voice-AI hackathon (23–24 November 2026), on top of an ERP and voice
+Built in 24 hours by **Les Régulateurs** (team 13) at the Stockline voice-AI hackathon (23–24 November 2026), on top of an ERP and voice
 harness provided by the organisers. The company and its three years of data are synthetic.
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
